@@ -19,11 +19,33 @@ x-app: &app
         - second_brain_net
 
 services:
+    postgres:
+        image: pgvector/pgvector:pg17
+        container_name: second_brain_postgres
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${POSTGRES_DB:-second_brain}
+            POSTGRES_USER: ${POSTGRES_USER:-second_brain}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+        volumes:
+            - postgres_data:/var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-second_brain} -d ${POSTGRES_DB:-second_brain}']
+            interval: 5s
+            timeout: 5s
+            retries: 10
+        networks:
+            - second_brain_net
+        mem_limit: 512m
+
     migrate:
         <<: *app
         restart: 'no'
         container_name: second_brain_migrate
         command: ['/app/second-brain-app', 'migrate', '--force']
+        depends_on:
+            postgres:
+                condition: service_healthy
 
     app:
         <<: *app
@@ -34,12 +56,16 @@ services:
         depends_on:
             migrate:
                 condition: service_completed_successfully
+        networks:
+            - second_brain_net
+            - cloudflare_net
         healthcheck:
             test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8000/up']
             interval: 15s
             timeout: 5s
             retries: 5
             start_period: 10s
+        mem_limit: 512m
 
     queue:
         <<: *app
@@ -48,6 +74,7 @@ services:
         depends_on:
             migrate:
                 condition: service_completed_successfully
+        mem_limit: 1024m
 
     scheduler:
         <<: *app
@@ -56,10 +83,14 @@ services:
         depends_on:
             migrate:
                 condition: service_completed_successfully
+        mem_limit: 256m
 
 volumes:
     app_storage:
+    postgres_data:
 
 networks:
     second_brain_net:
         driver: bridge
+    cloudflare_net:
+        external: true

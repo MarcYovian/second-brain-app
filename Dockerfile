@@ -9,8 +9,9 @@ COPY --from=node-runtime /usr/local/bin /usr/local/bin
 COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git pkg-config libssl-dev \
-    && rm -rf /var/lib/apt/lists/*
+    ca-certificates curl git openssh-client pkg-config libssl-dev \
+    && rm -rf /var/lib/apt/lists/* \
+    && rustup component add rustfmt clippy
 
 WORKDIR /app
 EXPOSE 8000
@@ -30,7 +31,7 @@ FROM debian:bookworm-slim AS prod
 
 # git is required at runtime: the app commits and syncs the vault repository.
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git libssl3 \
+    ca-certificates curl git openssh-client libssl3 \
     && rm -rf /var/lib/apt/lists/* \
     && useradd --uid 1000 --create-home --shell /bin/bash appuser
 

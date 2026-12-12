@@ -1,5 +1,23 @@
 # Hot-reload development. Usage: docker compose -f docker-compose.dev.yml up
+name: second-brain-app-dev
+
 services:
+    postgres:
+        image: pgvector/pgvector:pg17
+        container_name: second_brain_postgres_dev
+        restart: unless-stopped
+        environment:
+            POSTGRES_DB: ${POSTGRES_DB:-second_brain}
+            POSTGRES_USER: ${POSTGRES_USER:-second_brain}
+            POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+        volumes:
+            - postgres_dev_data:/var/lib/postgresql/data
+        healthcheck:
+            test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-second_brain} -d ${POSTGRES_DB:-second_brain}']
+            interval: 5s
+            timeout: 5s
+            retries: 10
+
     app:
         image: second-brain-app:dev
         build:
@@ -7,9 +25,15 @@ services:
             target: dev
         container_name: second_brain_app_dev
         working_dir: /app
+        env_file:
+            - .env
+        depends_on:
+            postgres:
+                condition: service_healthy
         command: >
             sh -c '
               [ -x ./node_modules/.bin/vp ] || npm ci;
+              cargo run -- migrate --force &&
               ./node_modules/.bin/vp dev --host 0.0.0.0 &
               exec ./node_modules/.bin/nodemon --watch src --watch database/migrations --watch Cargo.toml --watch .env --ext rs,toml,env --delay 300ms --signal SIGTERM --exec "cargo run"
             '
@@ -29,6 +53,7 @@ services:
             - node_modules_cache:/app/node_modules
 
 volumes:
+    postgres_dev_data:
     cargo_registry:
     cargo_git:
     target_cache:

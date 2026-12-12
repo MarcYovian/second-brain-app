@@ -1,0 +1,407 @@
+# Blueprint v2: Second Brain di Laravel Rust
+
+Status: draft v2 (menggantikan v1). Proyek diperlakukan sebagai **proyek baru**: tidak ada port 1:1 dari kode Python/React lama, tidak ada kewajiban mengikuti struktur lama. Kode lama hanya dipakai sebagai referensi kebutuhan fitur.
+
+Penanda: **[VERIFIED]** dicek langsung di dokumentasi `laravel-rust 0.3.0` (salinan di `second-brain-app/docs/laravel-rust-0.3.0/`) atau dijalankan. **[HYPOTHESIS]** wajib dibuktikan di spike Fase 0.
+
+---
+
+## 1. Keputusan yang dikunci
+
+| # | Topik | Keputusan |
+|---|---|---|
+| D1 | Deploy | Docker Compose. Harvester aktivitas host tetap di host dan mengirim data lewat API |
+| D2 | Vault | Folder markdown kompatibel Obsidian (wikilink, frontmatter). Tetap repo git terpisah (`second-brain`) |
+| D3 | Scope MVP UI | Dashboard/Stats, Graph, Kanban, Notes, Integrations + command palette (Cmd+K) |
+| D4 | Frontend | Inertia v3 + React 19 + TypeScript + Tailwind v4 (bawaan starter) |
+| D5 | Strategi | Bangun baru, stack lama dipensiunkan setelah MVP jalan |
+| D6 | Embedding | Model multilingual lokal, index dibangun ulang dari vault |
+| D7 | Auth | Single user. Session untuk UI, bearer token (request guard) untuk API/MCP |
+| D8 | MCP | 23 nama tool dan argumennya dipertahankan (lihat Q1, perlu konfirmasi ulang) |
+| D9 | Database | **PostgreSQL 17 + pgvector**, container dan database sendiri, terpisah total dari `crypto-rust` |
+| D10 | Standar kode | **Wajib** mengikuti struktur, konvensi, dan style resmi Laravel Rust (bagian 4) |
+| D11 | Nama repo | `second-brain-app` (repo git terpisah dari vault) |
+| D12 | Git vault | Commit + push otomatis **sekali sehari pukul 23:00 WIB**. Tidak ada commit per tulis |
+| D13 | Reminder Telegram | Setiap hari pukul 08:00 WIB. Jadwal otomasi lain bebas |
+| D14 | Mobile | UI responsif + PWA installable, tidak lebih |
+| D15 | `00_inbox` | Symlink dihapus. Path kanonik `00_raw/inbox/`. File vault yang perlu dipindah dimigrasi sekali di Fase 6 |
+| D16 | Auth MCP | Bearer token di header `Authorization`. Token lewat query string **tidak** didukung. OAuth 2.1 ditunda pasca-MVP |
+| D17 | Nama tool MCP | 23 nama tool lama dan argumennya dipertahankan |
+| D18 | Mode stdio | HTTP saja (`/api/mcp`), tidak ada command `mcp:stdio` |
+| D19 | Push vault | Push ke GitHub dari container memakai deploy key SSH khusus repo vault (read-write) |
+| D20 | Harvester | Tetap script kecil di host yang hanya mengirim JSON ke API |
+
+---
+
+## 2. Prinsip
+
+1. **Vault adalah sumber kebenaran.** Isi catatan hanya hidup di file `.md`. Postgres berisi index turunan dan data aplikasi, dan seluruh index bisa dibangun ulang dari vault kapan saja.
+2. **Satu logika, banyak pintu.** UI, MCP, API capture, scheduler, dan queue memanggil fungsi domain yang sama. Tidak ada handler atau tool yang punya logika vault sendiri.
+3. **Vault boleh berubah dari luar** (Obsidian, `git pull`). Watcher mendeteksi perubahan file dan mengantrikan index ulang.
+4. **Satu jalur tulis.** Semua tulis ke vault lewat modul `vault`: validasi path, tulis atomik (file sementara lalu rename), lalu antrikan index ulang.
+5. **Ikuti framework dulu.** Pakai fitur bawaan Laravel Rust (auth, guard, queue, scheduler, search, validation, rate limit, processes) sebelum menulis sendiri.
+
+---
+
+## 3. Gambaran sistem
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    BR["Browser / PWA"]
+    AI["AI client (Claude, Gemini, dll)"]
+    TG["Telegram webhook"]
+    WC["Web Clipper / shortcut"]
+    HV["Harvester di host"]
+    OB["Obsidian desktop"]
+  end
+  subgraph Compose["Docker Compose: second-brain-app"]
+    APP["app: web + api + mcp"]
+    Q["queue: queue:work"]
+    S["scheduler: schedule:work"]
+    W["watcher: vault:watch"]
+    PG[("postgres: pgvector/pgvector:pg17")]
+  end
+  VAULT[("Vault: bind mount /vault (.md + .git)")]
+  BR --> APP
+  AI --> APP
+  TG --> APP
+  WC --> APP
+  HV --> APP
+  APP --> PG
+  Q --> PG
+  S --> PG
+  W --> PG
+  APP --> VAULT
+  Q --> VAULT
+  S --> VAULT
+  W --> VAULT
+  OB --> VAULT
+```
+
+Satu image (`second-brain-app:prod`) menjalankan semua service dengan command berbeda. Pola ini sudah terbukti di `crypto-rust` [VERIFIED].
+
+---
+
+## 4. Konvensi Laravel Rust yang wajib diikuti
+
+Sumber: `docs/laravel-rust-0.3.0/structure.md`, `.agents/skills/*` [VERIFIED].
+
+**Struktur**
+- Nama `[lib]` tetap `app` (`use app::models::...`).
+- Setiap modul baru dideklarasikan di `src/lib.rs`, file-nya di `mod.rs`. **Lupa `mod` = file diam-diam tidak dikompilasi**, termasuk `#[job]`, `#[command]`, `#[listener]`, `#[schedule::tasks]`.
+- Modul standar: `routes/`, `http/handlers/`, `http/middleware/`, `models/`, `config/`, `console/`, `events/`, `listeners/`, `jobs/`, `services/`, `policies/` (atau policy di file model).
+- Fitur besar boleh punya modul sendiri yang menyatukan client, config, middleware, dan job-nya (contoh resmi: `src/billing/`). Kita pakai pola ini untuk `src/vault/` dan `src/mcp/`.
+- Dilarang membuat modul `helpers`, `common`, `utils`.
+
+**Handler**
+- Satu module per resource, hanya aksi `index`, `create`, `store`, `show`, `edit`, `update`, `destroy`.
+- Operasi di luar itu jadi **sub-resource** (contoh: sinkron vault = `vault_syncs::store`, bukan `vault::sync`).
+- Handler ramping, logika di modul domain.
+- Routes di `web.rs` (session, CSRF, Inertia). Routes di `api.rs` stateless dan otomatis berawalan `/api`.
+
+**Model dan database**
+- `#[model]` (jangan derive `Clone/Debug/Serialize` lagi), `#[default]` untuk kolom ber-default, `Option<T>` untuk nullable.
+- Model, enum, policy, dan factory dalam satu file `src/models/<model>.rs`, urutan model, policy, factory.
+- Query pakai kolom bertipe (`Note::path.eq(..)`). Tulis pakai `create!`/`update!` dengan `#[laravel::input(fills = ...)]`.
+- Relasi tidak pernah lazy-load: pakai `.with(...)` atau `with_count`.
+- Migrasi berupa file Rust di `database/migrations/`, **forward-only** (tidak ada rollback), dibuat lewat `laravel make:migration`. Tabel framework pakai macro (`laravel::queue::tables!()`, `laravel::cache::tables!()`, `laravel::session::table!()`).
+
+**Validasi, auth, policy**
+- Input request lewat `Valid<T>` dan `Query<T>`, bukan extractor Axum mentah.
+- UI: session guard. User: `Authenticated(user): Authenticated<User>`. Field `PasswordHash`/`RememberToken` diberi `#[serde(skip)]`.
+- API: `RequestGuard` + `Authenticate::via::<ApiTokens>()` untuk bearer token [VERIFIED `authentication.md`].
+- Rate limit wajib di login dan endpoint publik (`Throttle::per_minute(..)`).
+
+**Queue dan scheduler**
+- Job: struct `#[derive(Queueable)]` dengan `#[job] impl`, menyimpan ID/nilai owned, bukan referensi.
+- Callback di jadwal (`src/console/mod.rs`) harus tipis: hanya memanggil command, action, atau job.
+- **Scheduler menghitung waktu dalam UTC** [VERIFIED `scheduling.md`]. WIB = UTC+7, tanpa DST.
+- `without_overlapping()` butuh cache store bersama (`CACHE_STORE=database`).
+
+**Style Rust**
+- Nama domain yang jelas. Fungsi tingkat atas di atas, helper privat di bawah.
+- Early return dan `?`, tanpa repository trait atau wrapper spekulatif.
+- Komentar hanya untuk alasan yang tidak jelas dari kode.
+
+**Frontend**
+- Halaman di `resources/js/pages/<Resource>/<Page>.tsx`, dirender `inertia::render("Notes/Index", props! { .. })`.
+- Komponen reusable di `components/`, layout di `layouts/`, tipe bersama di `types/`.
+- Selalu `<Link>` dan `<Form>` dari Inertia.
+- Tailwind v4 lewat `@theme` di `resources/css/app.css`, **tanpa** `tailwind.config.js`.
+- Props diketik eksplisit sesuai `props!` di Rust, dan tidak pernah mengirim field sensitif.
+
+**Test**
+- `#[laravel::test]` feature test (`app.get/post`, `acting_as`, `queue::fake()`).
+- Job, action, dan logika terjadwal diuji langsung di file test-nya. Jangan menguji perilaku framework.
+
+---
+
+## 5. Struktur direktori
+
+```
+second-brain-app/
+├── Cargo.toml                    # laravel-rust 0.3, features ["database-postgres"]
+├── build.rs
+├── Dockerfile                    # target dev, builder, prod
+├── docker-compose.yml            # postgres, migrate, app, queue, scheduler, watcher
+├── docker-compose.dev.yml
+├── AGENTS.md  CLAUDE.md          # dari starter, ditambah aturan proyek
+├── .agents/skills/               # skill resmi dari starter
+├── docs/
+│   ├── laravel-rust-0.3.0/       # dokumentasi framework (salinan)
+│   ├── adr/                      # ADR-001 stack, ADR-002 search, ADR-003 MCP
+│   └── runbook.md                # deploy, backup, rotasi token, cutover
+├── database/
+│   ├── migrations/               # file .rs forward-only
+│   └── seeders/
+├── src/
+│   ├── main.rs  lib.rs  app.rs
+│   ├── routes/                   # web.rs, api.rs, channels.rs
+│   ├── config/                   # database.rs, cors.rs, services.rs, vault.rs, telegram.rs
+│   ├── http/
+│   │   ├── handlers/             # satu file per resource (bagian 8)
+│   │   └── middleware/           # handle_inertia_requests.rs, telegram_secret.rs
+│   ├── models/                   # user, api_token, note, note_chunk, note_link, note_task,
+│   │                             # automation_run, inbox_item
+│   ├── vault/                    # modul fitur: domain vault, bebas dari HTTP
+│   │   ├── mod.rs                # Vault (root path) + VaultPath (path tervalidasi)
+│   │   ├── files.rs              # list, read, write atomik, append, move, soft delete, mkdir
+│   │   ├── frontmatter.rs        # parse/tulis YAML tanpa merusak urutan field
+│   │   ├── markdown.rs           # heading, section, block ref, chunking per heading
+│   │   ├── patch.rs              # edit per heading / block / field frontmatter
+│   │   ├── links.rs              # wikilink + link markdown, resolusi target
+│   │   ├── tasks.rs              # checkbox [ ] [x] [/], prioritas, due date
+│   │   ├── periodic.rs           # daily/weekly/monthly/quarterly/yearly note
+│   │   ├── indexer.rs            # sinkron file -> tabel notes, note_chunks, note_links, note_tasks
+│   │   └── git.rs                # status, commit, pull --rebase, push via laravel::process
+│   ├── mcp/                      # modul fitur: protokol MCP
+│   │   ├── mod.rs                # dispatch JSON-RPC
+│   │   ├── protocol.rs           # tipe request/response JSON-RPC dan MCP
+│   │   └── tools/                # registry + tool per domain
+│   │       ├── mod.rs            # daftar 23 tool: nama, deskripsi, JSON schema, fungsi
+│   │       ├── files.rs  editing.rs  search.rs  periodic.rs
+│   │       └── graph.rs  capture.rs  maintenance.rs
+│   ├── actions/                  # operasi bisnis yang dipakai ulang
+│   │   ├── capture.rs            # catatan cepat, web clip, pesan Telegram -> 00_raw/
+│   │   ├── vault_lint.rs         # cek frontmatter, INDEX, broken link, orphan, stale project
+│   │   ├── inbox_synthesis.rs    # 00_raw/inbox -> 02_wiki
+│   │   ├── weekly_review.rs      # statistik task, stalled task, ringkasan LOG
+│   │   ├── daily_reminder.rs     # susun dan kirim pesan Telegram
+│   │   ├── daily_harvest.rs      # gabung data harvester ke 03_daily
+│   │   └── vault_sync.rs         # commit + push harian
+│   ├── jobs/                     # index_note.rs, remove_note.rs, rebuild_index.rs, synthesize_inbox.rs
+│   ├── services/
+│   │   └── embedder.rs           # #[singleton] fastembed, dipasang ke app.search().embed_with
+│   ├── console/
+│   │   ├── mod.rs                # #[schedule::tasks] (bagian 11)
+│   │   ├── vault_watch.rs        # proses panjang: watcher file -> antrikan job index
+│   │   ├── vault_index.rs        # index ulang penuh
+│   │   ├── vault_lint.rs  inbox_synthesize.rs  review_weekly.rs
+│   │   ├── reminder_send.rs  vault_sync.rs
+│   │   ├── user_create.rs        # buat akun tunggal (tidak ada halaman registrasi)
+│   │   └── token_create.rs       # buat api token dengan ability
+│   ├── events/  listeners/       # NoteWritten -> antrikan IndexNote
+│   └── testing.rs
+├── resources/
+│   ├── views/app.html
+│   ├── css/app.css               # Tailwind v4 + @theme
+│   └── js/
+│       ├── app.tsx
+│       ├── layouts/AppLayout.tsx
+│       ├── components/           # CommandPalette, GraphCanvas, KanbanBoard, MarkdownView, NoteTree
+│       ├── types/
+│       └── pages/                # bagian 8
+├── public/                       # favicon, manifest.webmanifest, sw.js (PWA)
+├── storage/
+└── tests/                        # feature test per resource + test action/job
+```
+
+---
+
+## 6. Fungsi tiap modul
+
+| Modul | Fungsi | Dipakai oleh |
+|---|---|---|
+| `vault` | Satu-satunya pintu baca/tulis vault, parsing markdown, sinkron ke tabel index, operasi git | handler, MCP, actions, jobs, console |
+| `vault::indexer` | Membaca file lalu memperbarui `notes`, `note_chunks`, `note_links`, `note_tasks` (skip kalau `content_hash` sama) | job `IndexNote`, `vault:index` |
+| `mcp` | Menerjemahkan JSON-RPC MCP ke pemanggilan `vault`/`actions`/search | handler `mcp` |
+| `actions` | Alur bisnis berlapis (capture, lint, sintesis, review, reminder, harvest, sync) | handler, MCP, console |
+| `jobs` | Pekerjaan berat di luar request: embedding, index ulang, sintesis | queue worker |
+| `services::embedder` | Model embedding lokal (singleton), dipasang ke search framework | search |
+| `console` | Command CLI + jadwal | scheduler, admin |
+| `http::middleware` | Verifikasi secret Telegram, shared props Inertia | routes |
+| `models` | Tabel aplikasi dan index | semua |
+
+---
+
+## 7. Data model (PostgreSQL)
+
+| Tabel | Kolom utama | Fungsi |
+|---|---|---|
+| `users` | dari starter | akun tunggal |
+| `api_tokens` | `user_id`, `name`, `token_hash` (sha256), `abilities` (json: `mcp`, `capture`, `harvest`), `last_used_at` | bearer token, bisa dicabut per token |
+| `notes` | `path` (unique), `title`, `folder`, `frontmatter` (jsonb), `tags` (json), `content_hash`, `modified_at`, `indexed_at` | cermin metadata setiap file `.md`. Dipakai route model binding `/notes/{note}` |
+| `note_chunks` | `note_id`, `position`, `heading`, `breadcrumb`, `content`, `embedding vector(384)` | `#[model(searchable(embedding(dimensions = 384)))]`, full-text + semantic |
+| `note_links` | `source_note_id`, `target_path`, `target_note_id` (nullable), `line`, `context` | backlinks, outlinks, graph, broken link |
+| `note_tasks` | `note_id`, `line`, `text`, `status` (todo/in_progress/done), `priority`, `due_on` | Kanban, review mingguan, reminder |
+| `inbox_items` | `note_id`, `status`, `synthesized_into`, `processed_at` | status sintesis `00_raw/inbox` |
+| `automation_runs` | `name`, `trigger` (schedule/manual), `status`, `started_at`, `finished_at`, `summary`, `output` | halaman Automations |
+| `sessions`, `cache`, `jobs`, `failed_jobs` | macro framework | session, lock scheduler, queue |
+
+Migrasi pertama wajib memanggil `tx.schema().ensure_vector_extension()` [VERIFIED `schema.md`]. Index full-text pada `note_chunks.content` dengan `.language("simple")` (konten campuran Indonesia-Inggris) [HYPOTHESIS: perlu dicek apakah search model memakai bahasa yang sama].
+
+Kontrak aturan: tabel `note*` hanya ditulis oleh `vault::indexer`. Kalau tabel dihapus, `vault:index` membangun ulang semuanya dari vault.
+
+---
+
+## 8. Routes, handler, dan halaman
+
+**`src/routes/web.rs`** (session + CSRF + Inertia, semua di belakang `Authenticate` kecuali login)
+
+| Route | Handler | Halaman |
+|---|---|---|
+| `GET /login`, `POST /login`, `DELETE /logout` | `sessions::create/store/destroy` (`#[laravel::auth::page(login)]`, throttle) | `Auth/Login` |
+| `GET /` | `dashboard::show` | `Dashboard/Show` (stats vault) |
+| `GET /notes`, `GET /notes/create`, `POST /notes` | `notes::index/create/store` | `Notes/Index`, `Notes/Create` |
+| `GET /notes/{note}`, `GET /notes/{note}/edit`, `PUT /notes/{note}`, `DELETE /notes/{note}` | `notes::show/edit/update/destroy` | `Notes/Show`, `Notes/Edit` |
+| `GET /graph` | `graph::show` | `Graph/Show` |
+| `GET /tasks`, `PUT /tasks/{note_task}` | `tasks::index/update` | `Tasks/Index` (Kanban) |
+| `GET /search` | `search::index` (`Query<SearchQuery>`) | dipakai CommandPalette (partial reload) |
+| `GET /integrations` | `integrations::index` | `Integrations/Index` (panduan MCP) |
+| `GET /api-tokens`, `POST /api-tokens`, `DELETE /api-tokens/{api_token}` | `api_tokens::index/store/destroy` | `ApiTokens/Index` |
+| `GET /automations`, `POST /automations` | `automation_runs::index/store` (trigger manual) | `Automations/Index` |
+| `POST /vault-syncs` | `vault_syncs::store` | tombol sinkron manual |
+| `POST /index-rebuilds` | `index_rebuilds::store` | tombol index ulang |
+
+**`src/routes/api.rs`** (stateless, prefix `/api`)
+
+| Route | Guard / middleware | Handler |
+|---|---|---|
+| `POST /api/mcp` | `Authenticate::via::<ApiTokens>()` + ability `mcp` | `mcp::store` |
+| `GET /api/mcp` | sama | `mcp::show` (405, server tidak membuka stream) |
+| `POST /api/v1/captures` | ApiTokens + ability `capture`, throttle | `captures::store` |
+| `POST /api/v1/web-clips` | ApiTokens + ability `capture`, throttle | `web_clips::store` |
+| `POST /api/v1/daily-harvests` | ApiTokens + ability `harvest` | `daily_harvests::store` |
+| `POST /api/v1/webhooks/telegram` | `TelegramSecret` + throttle | `telegram_webhooks::store` |
+| `GET /up` | publik | health bawaan framework |
+
+Catatan path catch-all: note diakses lewat ID tabel `notes` (`/notes/{note}`), bukan path file di URL, supaya mengikuti route model binding standar.
+
+---
+
+## 9. Arsitektur MCP
+
+```mermaid
+flowchart LR
+  C["AI client"] -->|"POST /api/mcp, Authorization: Bearer"| G["ApiTokens guard + ability mcp"]
+  G --> H["handlers::mcp::store"]
+  H --> D["mcp::dispatch"]
+  D -->|"initialize, ping, tools/list"| R["mcp::tools registry"]
+  D -->|"tools/call"| T["fungsi tool"]
+  T --> V["vault / actions / NoteChunk::search"]
+```
+
+- **Transport:** Streamable HTTP. Setiap `POST` dibalas `application/json` (semua tool bersifat request-response). Tidak ada endpoint SSE lama `/sse`.
+- **Method:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. Method lain dibalas error JSON-RPC `-32601`.
+- **Session:** stateless. Header `Mcp-Session-Id` tidak diwajibkan [HYPOTHESIS: uji dengan client Claude dan Gemini].
+- **Registry:** setiap tool punya nama, deskripsi, JSON schema input, dan fungsi async. Validasi argumen dilakukan sebelum fungsi dipanggil, dan argumen tidak valid dibalas `isError: true`.
+- **Hasil:** `content: [{type: "text", text: <json>}]` plus `structuredContent: {"result": <nilai>}`.
+- **Error:** error protokol jadi error JSON-RPC. Error domain (file tidak ada, path ditolak) jadi hasil tool `isError: true`.
+- **Daftar tool (D8):** `list_files_in_vault`, `list_files_in_dir`, `get_file_contents`, `batch_get_file_contents`, `get_frontmatter`, `put_content`, `append_content`, `patch_content`, `delete_file`, `move_file`, `create_dir`, `git_sync`, `simple_search`, `complex_search`, `search_by_tag`, `get_periodic_note`, `get_recent_periodic_notes`, `get_recent_changes`, `hybrid_search`, `get_backlinks`, `get_outlinks`, `rebuild_search_index`, `capture_inbox_note`.
+- **Implementasi:** JSON-RPC ditulis sendiri di dalam handler Laravel. Alasannya: router Laravel Rust tidak mendokumentasikan cara memasang Tower service mentah, sedangkan transport HTTP SDK `rmcp` berbentuk service. Tipe data dari `rmcp` boleh dipinjam bila cocok [HYPOTHESIS].
+
+---
+
+## 10. Arsitektur search
+
+- `NoteChunk` adalah model searchable bawaan framework: `#[search(weight = 3)] heading`, `#[search(full_text)] content`, `#[search(filterable)] note_id`.
+- Engine `database` (Postgres + pgvector). Index vektor via `table.vector("embedding", 384).index()` (HNSW) [VERIFIED `search.md`, `schema.md`].
+- Embedder: `services::embedder` (fastembed, CPU) dipasang lewat `app.search().embed_with(..)`. Embedding dijalankan sebagai blocking work (`tasks.md`) dan di job queue, bukan di request.
+- Mode pencarian: `.search(q)` (teks), `.semantic()`, `.hybrid().weights(1 - alpha, alpha)` untuk parameter `alpha` milik tool `hybrid_search` [VERIFIED API, HYPOTHESIS urutan hasil].
+- **Pemilihan model:** `embed_with` hanya menerima daftar teks, tanpa membedakan query dan dokumen. Model keluarga e5 butuh prefix `query:`/`passage:`, jadi tidak cocok. Kandidat utama: `paraphrase-multilingual-MiniLM-L12-v2` (384 dimensi, tanpa prefix) [HYPOTHESIS: ketersediaan di fastembed Rust dan kualitas untuk bahasa Indonesia].
+- `simple_search`, `complex_search`, `search_by_tag` memakai query biasa ke tabel `notes`/`note_chunks`. `get_backlinks`/`get_outlinks` memakai `note_links`.
+
+---
+
+## 11. Otomasi dan jadwal
+
+Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_overlapping()`, dan setiap run dicatat di `automation_runs`.
+
+| Command | Action | Jadwal (UTC) | Waktu WIB |
+|---|---|---|---|
+| `reminder:send` | `daily_reminder` (Telegram) | `daily_at("01:00")` | 08:00 setiap hari |
+| `vault:sync` | `vault_sync` (commit + pull --rebase + push) | `daily_at("16:00")` | 23:00 setiap hari |
+| `vault:lint` | `vault_lint` | `daily_at("20:00")` | 03:00 setiap hari |
+| `inbox:synthesize` | `inbox_synthesis` | `hourly()` | setiap jam |
+| `review:weekly` | `weekly_review` | `weekly_on(Weekday::Sunday, "13:00")` | Minggu 20:00 |
+| `vault:index` | rebuild penuh | manual / tombol UI | - |
+| `vault:watch` | watcher | service compose sendiri | terus berjalan |
+
+**Harvester:** tetap berjalan di host via cron (karena membaca repo dan transcript di host). Ia hanya mengirim JSON `{date, items: [{source, text, ref}]}` ke `POST /api/v1/daily-harvests`. Penggabungan dan deduplikasi ke `03_daily/YYYY-MM-DD.md` dikerjakan `actions::daily_harvest` di app.
+
+---
+
+## 12. Docker Compose
+
+| Service | Command | Catatan |
+|---|---|---|
+| `postgres` | image `pgvector/pgvector:pg17` | DB `second_brain`, volume `postgres_data`, healthcheck `pg_isready`. Tidak expose port ke host |
+| `migrate` | `/app/second-brain-app migrate --force` | sekali jalan, tunggu postgres healthy |
+| `app` | `/app/second-brain-app` | `127.0.0.1:8098`, healthcheck `/up`, jaringan `cloudflare_net` untuk tunnel |
+| `queue` | `queue:work` | embedding dan index |
+| `scheduler` | `schedule:work` | jadwal bagian 11 |
+| `watcher` | `vault:watch` | pantau `/vault` |
+
+- Jaringan: `second_brain_net` (internal) + `cloudflare_net` (eksternal, hanya `app`).
+- Volume: `postgres_data`, `app_storage`, `fastembed_cache` (cache model, dibagi `app` dan `queue`), bind `${VAULT_HOST_PATH}:/vault`.
+- Container berjalan sebagai uid 1000 (sama dengan pemilik vault di host). Image runtime berisi `git`. Kredensial push vault di-mount read-only (deploy key SSH) [HYPOTHESIS: cara auth push, lihat Q3].
+- Batas resource per service (`mem_limit`, `cpus`) seperti stack lama.
+- Database, volume, jaringan, dan nama container (`second_brain_*`) terpisah total dari `crypto-rust`.
+
+---
+
+## 13. Fase dan gate
+
+Setiap fase baru selesai kalau gate kualitas lulus **di dalam Docker**: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `npm run types:check`, `npm run check`, `npm run build`.
+
+| Fase | Isi | Gate |
+|---|---|---|
+| **0. Fondasi + spike** | `git init` repo `second-brain-app`, kembalikan scaffold ke `database-postgres`, compose dengan `postgres` pgvector, ADR-001. Spike: (a) embedder 384 dimensi via `embed_with` + `.hybrid()`, (b) full-text `simple`, (c) `POST /api/mcp` dengan client nyata, (d) bind mount vault + `git push` dari container | 4 spike terbukti atau ada ADR alternatif. Stack compose sehat |
+| **1. Domain vault + index** | `src/vault/*`, model `Note`, `NoteLink`, `NoteTask`, job `IndexNote`, command `vault:index` dan `vault:watch` | Index penuh vault nyata sukses. Perubahan dari Obsidian terindeks otomatis. Test path traversal dan tulis atomik lulus |
+| **2. Search** | `NoteChunk` searchable, embedder, chunking per heading | Set 20-30 query nyata memberi hasil relevan (dinilai kamu) |
+| **3. Auth + API + MCP** | login session, `user:create`, `api_tokens` + guard, capture, web clip, Telegram webhook, 23 tool MCP | Client AI kamu tersambung via `/api/mcp` dan semua tool lulus feature test |
+| **4. UI** | layout, Dashboard, Notes, Graph, Tasks, CommandPalette, Integrations, ApiTokens, PWA | **Gate MVP:** dipakai harian 1 minggu tanpa kembali ke stack lama |
+| **5. Otomasi** | actions + command + jadwal + halaman Automations + endpoint harvester | Setiap otomasi jalan sukses minimal 1 siklus penuh (termasuk 1 review mingguan) |
+| **6. Cutover** | migrasi file vault (hapus symlink `00_inbox`, rapikan path), arahkan Cloudflare ke app baru, rotasi semua token lama, matikan stack lama, hapus `scripts/` dari repo vault, arsipkan `second-brain-mcp` dan `second-brain-web` di GitHub | 1 minggu stabil |
+
+---
+
+## 14. Risiko
+
+| Risiko | Mitigasi |
+|---|---|
+| Laravel Rust masih sangat muda (0.3), API bisa berubah | Pin versi di `Cargo.lock`, baca `upgrade.md` sebelum upgrade, logika domain di `src/vault/` tanpa ketergantungan framework sejauh mungkin |
+| Model embedding multilingual tanpa prefix tidak tersedia atau kualitas buruk | Spike Fase 0, alternatif: embedder custom yang membedakan query/dokumen di luar `embed_with` |
+| Urutan hybrid search berbeda dari harapan | Evaluasi query nyata di Fase 2, atur `weights` dan `min_similarity` |
+| Commit hanya sekali sehari: perubahan siang hari belum tercatat di git | Diterima (D12). Volume vault tetap di disk host dan ikut backup host |
+| Konflik `git pull --rebase` dengan perubahan dari Obsidian/perangkat lain | `vault_sync` membatalkan rebase saat konflik, mencatat run gagal, dan mengirim notifikasi Telegram |
+| Watcher kehilangan event (bind mount, editor menulis via rename) | `vault:index` tetap dijadwalkan sebagai jaring pengaman (skip file tanpa perubahan hash) |
+| Kebocoran token | Token disimpan sebagai hash, ability per token, rotasi saat cutover, tidak ada token di bundle frontend |
+
+---
+
+## 15. Perubahan dari v1
+
+- Tidak ada lagi Cargo workspace `crates/`. Diganti modul fitur `src/vault/` dan `src/mcp/` sesuai konvensi resmi.
+- SQLite + `sqlite-vec` + FTS5 + RRF buatan sendiri diganti **search bawaan framework di Postgres + pgvector**.
+- Tidak ada port 1:1, contract test terhadap server lama, atau jalan paralel dengan script lama.
+- Endpoint MCP pindah ke `/api/mcp`. Transport SSE lama dan token query string dihapus.
+- Auto-commit per tulis diganti commit harian 23:00 WIB.
+- Index menjadi tabel model (`notes`, `note_chunks`, `note_links`, `note_tasks`), sehingga Kanban, graph, dan backlinks cukup query database.
+
+---
+
+## 16. Pertanyaan terbuka
+
+Tidak ada pertanyaan terbuka saat ini.
