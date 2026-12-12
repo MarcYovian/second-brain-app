@@ -1,9 +1,11 @@
 mod note;
+mod note_chunk;
 mod note_link;
 mod note_task;
 mod user;
 
 pub use note::{Note, NoteFactory};
+pub use note_chunk::NoteChunk;
 pub use note_link::NoteLink;
 pub use note_task::{NoteTask, TaskPriority, TaskStatus};
 pub use user::{User, UserFactory};

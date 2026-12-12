@@ -1,7 +1,7 @@
 use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{NoteLink, NoteTask};
+use crate::models::{NoteChunk, NoteLink, NoteTask};
 
 #[model]
 pub struct Note {
@@ -17,6 +17,8 @@ pub struct Note {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
+    #[has_many]
+    pub chunks: HasMany<NoteChunk>,
     #[has_many(foreign_key = "source_note_id")]
     pub links: HasMany<NoteLink>,
     #[has_many(foreign_key = "target_note_id")]

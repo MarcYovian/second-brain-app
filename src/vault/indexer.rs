@@ -6,8 +6,9 @@ use laravel::model::{create, row, update};
 use laravel::time::{Timestamp, civil::Date};
 use serde::Serialize;
 
-use crate::models::{Note, NoteLink, NoteTask, TaskPriority, TaskStatus};
+use crate::models::{Note, NoteChunk, NoteLink, NoteTask, TaskPriority, TaskStatus};
 
+use super::chunker::{DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown};
 use super::files::content_hash;
 use super::frontmatter::{extract_tags, extract_title, frontmatter_to_json, parse_frontmatter};
 use super::links::{ExtractedLink, extract_links, resolve_link_target};
@@ -16,8 +17,15 @@ use super::tasks::{ExtractedTask, extract_tasks};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexOutcome {
-    Indexed { note_id: i64, links: usize, tasks: usize },
-    Skipped { note_id: i64 },
+    Indexed {
+        note_id: i64,
+        chunks: usize,
+        links: usize,
+        tasks: usize,
+    },
+    Skipped {
+        note_id: i64,
+    },
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -25,6 +33,7 @@ pub struct IndexSummary {
     pub indexed: usize,
     pub skipped: usize,
     pub removed: usize,
+    pub chunks: usize,
     pub links: usize,
     pub tasks: usize,
 }
@@ -58,7 +67,9 @@ pub async fn index_single_note(vault: &Vault, rel_path: &str, force: bool) -> la
     let tags = serde_json::json!(extract_tags(&parsed.frontmatter, &parsed.body));
     let extracted_links = extract_links(&parsed.body);
     let extracted_tasks = extract_tasks(&raw);
+    let chunk_drafts = chunk_markdown(&title, &raw, DEFAULT_MAX_CHUNK_CHARS);
 
+    let chunk_count = chunk_drafts.len();
     let link_count = extracted_links.len();
     let task_count = extracted_tasks.len();
 
@@ -92,6 +103,7 @@ pub async fn index_single_note(vault: &Vault, rel_path: &str, force: bool) -> la
             }
         };
 
+        replace_note_chunks(note.id, &chunk_drafts).await?;
         replace_note_links(note.id, &path_str, &extracted_links).await?;
         replace_note_tasks(note.id, &extracted_tasks).await?;
 
@@ -101,6 +113,7 @@ pub async fn index_single_note(vault: &Vault, rel_path: &str, force: bool) -> la
 
     Ok(IndexOutcome::Indexed {
         note_id,
+        chunks: chunk_count,
         links: link_count,
         tasks: task_count,
     })
@@ -134,6 +147,7 @@ pub async fn index_full_vault(vault: &Vault, force: bool) -> laravel::Result<Ind
         }
     }
 
+    let chunks = NoteChunk::query().count().await? as usize;
     let links = resolve_all_note_links().await?;
     let tasks = NoteTask::query().count().await? as usize;
 
@@ -141,6 +155,7 @@ pub async fn index_full_vault(vault: &Vault, force: bool) -> laravel::Result<Ind
         indexed,
         skipped,
         removed,
+        chunks,
         links,
         tasks,
     })
@@ -161,6 +176,26 @@ async fn prune_deleted_notes(disk_paths: &HashSet<String>) -> laravel::Result<us
     }
 
     Ok(removed)
+}
+
+async fn replace_note_chunks(note_id: i64, drafts: &[NoteChunkDraft]) -> laravel::Result<()> {
+    NoteChunk::query()
+        .filter(NoteChunk::note_id.eq(note_id))
+        .delete()
+        .await?;
+
+    for draft in drafts {
+        create!(NoteChunk {
+            note_id,
+            position: draft.position,
+            heading: &draft.heading,
+            breadcrumb: &draft.breadcrumb,
+            content: &draft.content,
+        })
+        .await?;
+    }
+
+    Ok(())
 }
 
 async fn replace_note_links(note_id: i64, note_path: &str, extracted_links: &[ExtractedLink]) -> laravel::Result<()> {

@@ -56,7 +56,7 @@ async fn full_vault_index_creates_notes_links_and_tasks(app: Application) -> lar
     app.command("vault:index")
         .await
         .assert_successful()
-        .assert_output_contains("Indexed: 2, Skipped: 0, Removed: 0, Links: 2, Tasks: 3")
+        .assert_output_contains("Indexed: 2, Skipped: 0, Removed: 0, Chunks: 2, Links: 2, Tasks: 3")
         .assert_error_output_contains("Vault index synchronized.");
 
     assert_eq!(Note::query().count().await?, 2);
@@ -141,7 +141,7 @@ async fn incremental_reindex_skips_unchanged_and_force_reindexes_all(app: Applic
     app.command("vault:index")
         .await
         .assert_successful()
-        .assert_output_contains("Indexed: 1, Skipped: 1, Removed: 0, Links: 0, Tasks: 3");
+        .assert_output_contains("Indexed: 1, Skipped: 1, Removed: 0, Chunks: 2, Links: 0, Tasks: 3");
 
     let updated = Note::query()
         .filter(Note::path.eq("00_raw/a.md"))
@@ -168,6 +168,7 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
 
     let first = index_full_vault(&vault, false).await?;
     assert_eq!(first.indexed, 2);
+    assert_eq!(first.chunks, 2);
     assert_eq!(first.links, 2);
     assert_eq!(first.tasks, 2);
 
@@ -175,6 +176,7 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
     vault.delete_file("01_projects/b.md", true)?;
     let second = index_full_vault(&vault, false).await?;
     assert_eq!(second.removed, 1);
+    assert_eq!(second.chunks, 1);
     assert_eq!(second.links, 1);
     assert_eq!(second.tasks, 1);
 
@@ -206,7 +208,14 @@ async fn single_note_index_resolves_incoming_broken_links(_app: Application) -> 
 
     vault.write_atomic("00_raw/source.md", "# Source\nSee [[target]].", true)?;
     let first = index_single_note(&vault, "00_raw/source.md", false).await?;
-    assert!(matches!(first, IndexOutcome::Indexed { links: 1, .. }));
+    assert!(matches!(
+        first,
+        IndexOutcome::Indexed {
+            chunks: 1,
+            links: 1,
+            ..
+        }
+    ));
 
     let link_before = NoteLink::query().first().await?.expect("link created");
     assert_eq!(link_before.target_note_id, None);

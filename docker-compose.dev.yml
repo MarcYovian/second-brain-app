@@ -28,7 +28,7 @@ services:
         user: '0:0'
         command: >
             sh -c '
-              for d in /mnt/cargo_registry /mnt/cargo_git /mnt/target /mnt/node_modules; do
+              for d in /mnt/cargo_registry /mnt/cargo_git /mnt/target /mnt/node_modules /mnt/fastembed_cache; do
                 [ "$$(stat -c %u "$$d")" = "1000" ] || chown -R 1000:1000 "$$d";
               done
             '
@@ -37,6 +37,7 @@ services:
             - cargo_git:/mnt/cargo_git
             - target_cache:/mnt/target
             - node_modules_cache:/mnt/node_modules
+            - fastembed_cache:/mnt/fastembed_cache
 
     app:
         image: second-brain-app:dev
@@ -68,6 +69,7 @@ services:
             SERVER_HOST: 0.0.0.0
             SERVER_PORT: '8000'
             VAULT_PATH: /vault
+            FASTEMBED_CACHE_PATH: /fastembed_cache
         ports:
             - '127.0.0.1:${APP_PORT:-8098}:8000'
             - '127.0.0.1:5173:5173'
@@ -78,6 +80,7 @@ services:
             - cargo_git:/usr/local/cargo/git
             - target_cache:/app/target
             - node_modules_cache:/app/node_modules
+            - fastembed_cache:/fastembed_cache
 
 volumes:
     postgres_dev_data:
@@ -85,3 +88,4 @@ volumes:
     cargo_git:
     target_cache:
     node_modules_cache:
+    fastembed_cache:

@@ -25,5 +25,9 @@ pub fn configure() -> ApplicationBuilder {
             ("SMS_SENDER", "log"),
             ("WORKFLOW_STORE", "memory"),
         ])
+        .with_services(|app| {
+            app.search()
+                .embed_with(|texts| async move { Ok(crate::services::embedder::fake_embed_texts(texts)) });
+        })
         .refresh_database()
 }

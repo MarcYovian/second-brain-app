@@ -356,7 +356,7 @@ Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_ov
 - Jaringan: `second_brain_net` (internal) + `cloudflare_net` (eksternal, hanya `app`).
 - Volume: `postgres_data`, `app_storage`, `fastembed_cache` (cache model, dibagi `app` dan `queue`), bind `${VAULT_HOST_PATH}:/vault`.
 - Container berjalan sebagai uid 1000 (sama dengan pemilik vault di host) [VERIFIED di Spike D, `docs/adr/ADR-004-vault-git.md`]. Image runtime berisi `git` dan `openssh-client`; untuk `fastembed`/`ort-sys` di Fase 2, `Dockerfile` memakai base image `trixie` (`docs/adr/ADR-001-stack.md`). Kredensial push vault memakai deploy key SSH (D19) yang di-mount read-only ke `/home/appuser/.ssh/` (disiapkan sebelum cutover).
-- Batas resource per service (`mem_limit`, `cpus`) seperti stack lama.
+- Batas resource per service (`mem_limit`: `2048m` untuk `app` & `queue` karena peak VmHWM `ParaphraseMLMiniLML12V2` ~1019 MiB, `512m` `postgres`, `256m` `scheduler` & `watcher`).
 - Database, volume, jaringan, dan nama container (`second_brain_*`) terpisah total dari `crypto-rust`.
 
 ---
@@ -369,7 +369,7 @@ Setiap fase baru selesai kalau gate kualitas lulus **di dalam Docker**: `cargo f
 |---|---|---|
 | **0. Fondasi + spike** | `git init` repo `second-brain-app`, kembalikan scaffold ke `database-postgres`, compose dengan `postgres` pgvector, ADR-001..004. Spike: (a) embedder 384 dimensi via `embed_with` + `.hybrid()` `[VERIFIED: ADR-002]`, (b) full-text SQL config `[VERIFIED: ADR-002, emits 'english']`, (c) `POST /api/mcp` dengan SDK `mcp==1.30.0` `[VERIFIED: ADR-003]`, (d) bind mount vault + `git push` uid 1000 + `fastembed` di image prod `[VERIFIED: ADR-004]` | **LULUS**: 4 spike terbukti, ADR-001..004 tertulis, stack compose sehat di `127.0.0.1:8098` |
 | **1. Domain vault + index** | `src/vault/*`, model `Note`, `NoteLink`, `NoteTask`, job `IndexNote`, command `vault:index` dan `vault:watch` `[VERIFIED]` | **LULUS**: 19 test lulus (9 `vault_core` + 7 `vault_indexer` + unit/starter), `vault:index` + live `watcher` E2E terverifikasi pada vault simulasi Obsidian |
-| **2. Search** | `NoteChunk` searchable, embedder, chunking per heading | Set 20-30 query nyata memberi hasil relevan (dinilai kamu) |
+| **2. Search** | `NoteChunk` searchable, `ParaphraseMLMiniLML12V2` embedder, chunker per heading, `vault:search` `[VERIFIED]` | **LULUS**: 25 test lulus (termasuk 6 `vault_search` + verifikasi 384-d embedding Postgres), evaluasi live 12 catatan dwibahasa (37 chunk, Top-1 12/13 = 92.3%, Top-3 13/13 = 100%) |
 | **3. Auth + API + MCP** | login session, `user:create`, `api_tokens` + guard, capture, web clip, Telegram webhook, 23 tool MCP | Client AI kamu tersambung via `/api/mcp` dan semua tool lulus feature test |
 | **4. UI** | layout, Dashboard, Notes, Graph, Tasks, CommandPalette, Integrations, ApiTokens, PWA | **Gate MVP:** dipakai harian 1 minggu tanpa kembali ke stack lama |
 | **5. Otomasi** | actions + command + jadwal + halaman Automations + endpoint harvester | Setiap otomasi jalan sukses minimal 1 siklus penuh (termasuk 1 review mingguan) |

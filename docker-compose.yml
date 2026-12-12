@@ -12,8 +12,10 @@ x-app: &app
         SERVER_HOST: 0.0.0.0
         SERVER_PORT: '8000'
         VAULT_PATH: /vault
+        FASTEMBED_CACHE_PATH: /fastembed_cache
     volumes:
         - app_storage:/app/storage
+        - fastembed_cache:/fastembed_cache
         - ${VAULT_HOST_PATH:-./vault}:/vault
     networks:
         - second_brain_net
@@ -65,7 +67,7 @@ services:
             timeout: 5s
             retries: 5
             start_period: 10s
-        mem_limit: 512m
+        mem_limit: 2048m
 
     queue:
         <<: *app
@@ -74,7 +76,7 @@ services:
         depends_on:
             migrate:
                 condition: service_completed_successfully
-        mem_limit: 1024m
+        mem_limit: 2048m
 
     scheduler:
         <<: *app
@@ -96,6 +98,7 @@ services:
 
 volumes:
     app_storage:
+    fastembed_cache:
     postgres_data:
 
 networks:

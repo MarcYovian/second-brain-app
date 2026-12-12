@@ -4,6 +4,7 @@ use laravel::{Application, inertia, model};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
+use crate::services::Embedder;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -20,6 +21,14 @@ pub fn configure() -> ApplicationBuilder {
                 .api(routes::api::routes)
                 .channels(routes::channels::routes)
                 .health("/up");
+        })
+        .with_services(|app| {
+            let embedder = Embedder::from_env();
+            app.instance(embedder.clone());
+            app.search().embed_with(move |texts| {
+                let embedder = embedder.clone();
+                async move { embedder.embed_texts(texts).await }
+            });
         })
         .with_middleware(|middleware, _| {
             middleware.web(|web| {

@@ -17,8 +17,8 @@ pub async fn vault_index(
     let summary = index_full_vault(&vault, force).await?;
 
     console.line(format!(
-        "Indexed: {}, Skipped: {}, Removed: {}, Links: {}, Tasks: {}",
-        summary.indexed, summary.skipped, summary.removed, summary.links, summary.tasks
+        "Indexed: {}, Skipped: {}, Removed: {}, Chunks: {}, Links: {}, Tasks: {}",
+        summary.indexed, summary.skipped, summary.removed, summary.chunks, summary.links, summary.tasks
     ));
     console.success("Vault index synchronized.");
 
