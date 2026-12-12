@@ -141,7 +141,7 @@ Sumber: `docs/laravel-rust-0.3.0/structure.md`, `.agents/skills/*` [VERIFIED].
 
 ```
 second-brain-app/
-├── Cargo.toml                    # laravel-rust 0.3, features ["database-postgres"]
+├── Cargo.toml                    # laravel-rust 0.3, features ["database-postgres", "search"] ("search" aktif di Fase 2)
 ├── build.rs
 ├── Dockerfile                    # target dev, builder, prod
 ├── docker-compose.yml            # postgres, migrate, app, queue, scheduler, watcher
@@ -150,7 +150,7 @@ second-brain-app/
 ├── .agents/skills/               # skill resmi dari starter
 ├── docs/
 │   ├── laravel-rust-0.3.0/       # dokumentasi framework (salinan)
-│   ├── adr/                      # ADR-001 stack, ADR-002 search, ADR-003 MCP
+│   ├── adr/                      # ADR-001 stack, ADR-002 search, ADR-003 MCP, ADR-004 vault git
 │   └── runbook.md                # deploy, backup, rotasi token, cutover
 ├── database/
 │   ├── migrations/               # file .rs forward-only
@@ -249,7 +249,7 @@ second-brain-app/
 | `automation_runs` | `name`, `trigger` (schedule/manual), `status`, `started_at`, `finished_at`, `summary`, `output` | halaman Automations |
 | `sessions`, `cache`, `jobs`, `failed_jobs` | macro framework | session, lock scheduler, queue |
 
-Migrasi pertama wajib memanggil `tx.schema().ensure_vector_extension()` [VERIFIED `schema.md`]. Index full-text pada `note_chunks.content` dengan `.language("simple")` (konten campuran Indonesia-Inggris) [HYPOTHESIS: perlu dicek apakah search model memakai bahasa yang sama].
+Migrasi pertama wajib memanggil `tx.schema().ensure_vector_extension()` [VERIFIED `schema.md`, ADR-002]. Temuan Spike B: `#[search(full_text)]` pada `database` engine menghasilkan `to_tsvector('english', ...)` di PostgreSQL dan tidak memakai index `.language("simple")` (lihat `docs/adr/ADR-002-search.md`) [VERIFIED].
 
 Kontrak aturan: tabel `note*` hanya ditulis oleh `vault::indexer`. Kalau tabel dihapus, `vault:index` membangun ulang semuanya dari vault.
 
@@ -304,12 +304,12 @@ flowchart LR
 
 - **Transport:** Streamable HTTP. Setiap `POST` dibalas `application/json` (semua tool bersifat request-response). Tidak ada endpoint SSE lama `/sse`.
 - **Method:** `initialize`, `notifications/initialized`, `ping`, `tools/list`, `tools/call`. Method lain dibalas error JSON-RPC `-32601`.
-- **Session:** stateless. Header `Mcp-Session-Id` tidak diwajibkan [HYPOTHESIS: uji dengan client Claude dan Gemini].
+- **Session:** stateless. Header `Mcp-Session-Id` tidak diwajibkan [VERIFIED di Spike C dengan `mcp==1.30.0`, lihat `docs/adr/ADR-003-mcp.md`].
 - **Registry:** setiap tool punya nama, deskripsi, JSON schema input, dan fungsi async. Validasi argumen dilakukan sebelum fungsi dipanggil, dan argumen tidak valid dibalas `isError: true`.
 - **Hasil:** `content: [{type: "text", text: <json>}]` plus `structuredContent: {"result": <nilai>}`.
 - **Error:** error protokol jadi error JSON-RPC. Error domain (file tidak ada, path ditolak) jadi hasil tool `isError: true`.
 - **Daftar tool (D8):** `list_files_in_vault`, `list_files_in_dir`, `get_file_contents`, `batch_get_file_contents`, `get_frontmatter`, `put_content`, `append_content`, `patch_content`, `delete_file`, `move_file`, `create_dir`, `git_sync`, `simple_search`, `complex_search`, `search_by_tag`, `get_periodic_note`, `get_recent_periodic_notes`, `get_recent_changes`, `hybrid_search`, `get_backlinks`, `get_outlinks`, `rebuild_search_index`, `capture_inbox_note`.
-- **Implementasi:** JSON-RPC ditulis sendiri di dalam handler Laravel. Alasannya: router Laravel Rust tidak mendokumentasikan cara memasang Tower service mentah, sedangkan transport HTTP SDK `rmcp` berbentuk service. Tipe data dari `rmcp` boleh dipinjam bila cocok [HYPOTHESIS].
+- **Implementasi:** JSON-RPC ditulis sendiri di dalam handler Laravel. Alasannya: router Laravel Rust tidak mendokumentasikan cara memasang Tower service mentah, sedangkan transport HTTP SDK `rmcp` berbentuk service [VERIFIED di `docs/adr/ADR-003-mcp.md`].
 
 ---
 
@@ -318,8 +318,8 @@ flowchart LR
 - `NoteChunk` adalah model searchable bawaan framework: `#[search(weight = 3)] heading`, `#[search(full_text)] content`, `#[search(filterable)] note_id`.
 - Engine `database` (Postgres + pgvector). Index vektor via `table.vector("embedding", 384).index()` (HNSW) [VERIFIED `search.md`, `schema.md`].
 - Embedder: `services::embedder` (fastembed, CPU) dipasang lewat `app.search().embed_with(..)`. Embedding dijalankan sebagai blocking work (`tasks.md`) dan di job queue, bukan di request.
-- Mode pencarian: `.search(q)` (teks), `.semantic()`, `.hybrid().weights(1 - alpha, alpha)` untuk parameter `alpha` milik tool `hybrid_search` [VERIFIED API, HYPOTHESIS urutan hasil].
-- **Pemilihan model:** `embed_with` hanya menerima daftar teks, tanpa membedakan query dan dokumen. Model keluarga e5 butuh prefix `query:`/`passage:`, jadi tidak cocok. Kandidat utama: `paraphrase-multilingual-MiniLM-L12-v2` (384 dimensi, tanpa prefix) [HYPOTHESIS: ketersediaan di fastembed Rust dan kualitas untuk bahasa Indonesia].
+- Mode pencarian: `.search(q)` (teks), `.semantic()`, `.hybrid().weights(1 - alpha, alpha)` untuk parameter `alpha` milik tool `hybrid_search` [VERIFIED API di ADR-002: `weights` menolak `0.0`, jadi `alpha == 0.0` dan `1.0` dirutekan ke text/semantic murni; `min_similarity` default `0.4` perlu diturunkan saat Fase 2].
+- **Pemilihan model:** `embed_with` hanya menerima daftar teks, tanpa membedakan query dan dokumen. Model keluarga e5 butuh prefix `query:`/`passage:`, jadi tidak cocok. Model terpilih: `ParaphraseMLMiniLML12V2` (`fastembed 7.8.2`, 384 dimensi, tanpa prefix) [VERIFIED di Spike A: 12-21 ms/dokumen, 4-5 ms/query, 3/3 query uji lintas bahasa top-1, lihat `docs/adr/ADR-002-search.md`].
 - `simple_search`, `complex_search`, `search_by_tag` memakai query biasa ke tabel `notes`/`note_chunks`. `get_backlinks`/`get_outlinks` memakai `note_links`.
 
 ---
@@ -355,7 +355,7 @@ Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_ov
 
 - Jaringan: `second_brain_net` (internal) + `cloudflare_net` (eksternal, hanya `app`).
 - Volume: `postgres_data`, `app_storage`, `fastembed_cache` (cache model, dibagi `app` dan `queue`), bind `${VAULT_HOST_PATH}:/vault`.
-- Container berjalan sebagai uid 1000 (sama dengan pemilik vault di host). Image runtime berisi `git`. Kredensial push vault di-mount read-only (deploy key SSH) [HYPOTHESIS: cara auth push, lihat Q3].
+- Container berjalan sebagai uid 1000 (sama dengan pemilik vault di host) [VERIFIED di Spike D, `docs/adr/ADR-004-vault-git.md`]. Image runtime berisi `git` dan `openssh-client`; untuk `fastembed`/`ort-sys` di Fase 2, `Dockerfile` memakai base image `trixie` (`docs/adr/ADR-001-stack.md`). Kredensial push vault memakai deploy key SSH (D19) yang di-mount read-only ke `/home/appuser/.ssh/` (disiapkan sebelum cutover).
 - Batas resource per service (`mem_limit`, `cpus`) seperti stack lama.
 - Database, volume, jaringan, dan nama container (`second_brain_*`) terpisah total dari `crypto-rust`.
 
@@ -367,7 +367,7 @@ Setiap fase baru selesai kalau gate kualitas lulus **di dalam Docker**: `cargo f
 
 | Fase | Isi | Gate |
 |---|---|---|
-| **0. Fondasi + spike** | `git init` repo `second-brain-app`, kembalikan scaffold ke `database-postgres`, compose dengan `postgres` pgvector, ADR-001. Spike: (a) embedder 384 dimensi via `embed_with` + `.hybrid()`, (b) full-text `simple`, (c) `POST /api/mcp` dengan client nyata, (d) bind mount vault + `git push` dari container | 4 spike terbukti atau ada ADR alternatif. Stack compose sehat |
+| **0. Fondasi + spike** | `git init` repo `second-brain-app`, kembalikan scaffold ke `database-postgres`, compose dengan `postgres` pgvector, ADR-001..004. Spike: (a) embedder 384 dimensi via `embed_with` + `.hybrid()` `[VERIFIED: ADR-002]`, (b) full-text SQL config `[VERIFIED: ADR-002, emits 'english']`, (c) `POST /api/mcp` dengan SDK `mcp==1.30.0` `[VERIFIED: ADR-003]`, (d) bind mount vault + `git push` uid 1000 + `fastembed` di image prod `[VERIFIED: ADR-004]` | **LULUS**: 4 spike terbukti, ADR-001..004 tertulis, stack compose sehat di `127.0.0.1:8098` |
 | **1. Domain vault + index** | `src/vault/*`, model `Note`, `NoteLink`, `NoteTask`, job `IndexNote`, command `vault:index` dan `vault:watch` | Index penuh vault nyata sukses. Perubahan dari Obsidian terindeks otomatis. Test path traversal dan tulis atomik lulus |
 | **2. Search** | `NoteChunk` searchable, embedder, chunking per heading | Set 20-30 query nyata memberi hasil relevan (dinilai kamu) |
 | **3. Auth + API + MCP** | login session, `user:create`, `api_tokens` + guard, capture, web clip, Telegram webhook, 23 tool MCP | Client AI kamu tersambung via `/api/mcp` dan semua tool lulus feature test |
