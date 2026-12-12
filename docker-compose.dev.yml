@@ -18,26 +18,53 @@ services:
             timeout: 5s
             retries: 10
 
+    init_volumes:
+        image: second-brain-app:dev
+        build:
+            context: .
+            target: dev
+        container_name: second_brain_init_volumes_dev
+        restart: 'no'
+        user: '0:0'
+        command: >
+            sh -c '
+              for d in /mnt/cargo_registry /mnt/cargo_git /mnt/target /mnt/node_modules; do
+                [ "$$(stat -c %u "$$d")" = "1000" ] || chown -R 1000:1000 "$$d";
+              done
+            '
+        volumes:
+            - cargo_registry:/mnt/cargo_registry
+            - cargo_git:/mnt/cargo_git
+            - target_cache:/mnt/target
+            - node_modules_cache:/mnt/node_modules
+
     app:
         image: second-brain-app:dev
         build:
             context: .
             target: dev
         container_name: second_brain_app_dev
+        user: '1000:1000'
         working_dir: /app
         env_file:
             - .env
         depends_on:
             postgres:
                 condition: service_healthy
+            init_volumes:
+                condition: service_completed_successfully
         command: >
             sh -c '
+              mkdir -p /tmp/home &&
               [ -x ./node_modules/.bin/vp ] || npm ci;
               cargo run -- migrate --force &&
               ./node_modules/.bin/vp dev --host 0.0.0.0 &
               exec ./node_modules/.bin/nodemon --watch src --watch database/migrations --watch Cargo.toml --watch .env --ext rs,toml,env --delay 300ms --signal SIGTERM --exec "cargo run"
             '
         environment:
+            HOME: /tmp/home
+            CARGO_HOME: /usr/local/cargo
+            npm_config_cache: /tmp/home/.npm
             SERVER_HOST: 0.0.0.0
             SERVER_PORT: '8000'
             VAULT_PATH: /vault

@@ -1,4 +1,6 @@
 mod inspire;
+mod vault_index;
+mod vault_watch;
 
 use laravel::schedule::{self, Schedule};
 

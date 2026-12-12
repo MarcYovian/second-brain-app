@@ -1,0 +1,23 @@
+pub mod files;
+pub mod frontmatter;
+pub mod git;
+pub mod indexer;
+pub mod links;
+pub mod markdown;
+pub mod patch;
+pub mod path;
+pub mod periodic;
+pub mod tasks;
+
+pub use files::{VaultEntry, content_hash};
+pub use frontmatter::{
+    ParsedNote, extract_tags, extract_title, frontmatter_to_json, parse_frontmatter, serialize_frontmatter,
+};
+pub use git::{GitIdentity, GitSyncResult, SyncLock, acquire_sync_lock, git_sync};
+pub use indexer::{IndexOutcome, IndexSummary, index_full_vault, index_single_note, remove_note};
+pub use links::{ExtractedLink, extract_links, resolve_link_target};
+pub use markdown::{HeadingSection, extract_sections, find_block_ref_line};
+pub use patch::{PatchMode, patch_markdown};
+pub use path::{Vault, VaultError, VaultPath};
+pub use periodic::{PeriodType, RecentChange, periodic_note_path, recent_changes};
+pub use tasks::{ExtractedTask, extract_tasks, toggle_task_line};
