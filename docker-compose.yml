@@ -1,0 +1,65 @@
+# One image, several processes (same pattern as crypto-rust).
+x-app: &app
+    image: second-brain-app:prod
+    build:
+        context: .
+        target: prod
+    restart: unless-stopped
+    working_dir: /app
+    env_file:
+        - .env
+    environment:
+        SERVER_HOST: 0.0.0.0
+        SERVER_PORT: '8000'
+        VAULT_PATH: /vault
+    volumes:
+        - app_storage:/app/storage
+        - ${VAULT_HOST_PATH:-./vault}:/vault
+    networks:
+        - second_brain_net
+
+services:
+    migrate:
+        <<: *app
+        restart: 'no'
+        container_name: second_brain_migrate
+        command: ['/app/second-brain-app', 'migrate', '--force']
+
+    app:
+        <<: *app
+        container_name: second_brain_app
+        command: ['/app/second-brain-app']
+        ports:
+            - '127.0.0.1:${APP_PORT:-8098}:8000'
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+        healthcheck:
+            test: ['CMD', 'curl', '-fsS', 'http://127.0.0.1:8000/up']
+            interval: 15s
+            timeout: 5s
+            retries: 5
+            start_period: 10s
+
+    queue:
+        <<: *app
+        container_name: second_brain_queue
+        command: ['/app/second-brain-app', 'queue:work']
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+
+    scheduler:
+        <<: *app
+        container_name: second_brain_scheduler
+        command: ['/app/second-brain-app', 'schedule:work']
+        depends_on:
+            migrate:
+                condition: service_completed_successfully
+
+volumes:
+    app_storage:
+
+networks:
+    second_brain_net:
+        driver: bridge

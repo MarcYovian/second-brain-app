@@ -1,0 +1,11 @@
+target/
+node_modules/
+public/build/
+bootstrap/ssr/
+.git/
+.env
+.env.*
+!.env.example
+storage/logs/*
+storage/app/*.sqlite*
+docs/
