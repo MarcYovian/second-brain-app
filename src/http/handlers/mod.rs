@@ -1,7 +1,9 @@
 use laravel::db::{self, Condition};
 
 pub mod api_tokens;
+pub mod automation_runs;
 pub mod captures;
+pub mod daily_harvests;
 pub mod dashboard;
 pub mod graph;
 pub mod index_rebuilds;

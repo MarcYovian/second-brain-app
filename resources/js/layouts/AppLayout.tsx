@@ -1,5 +1,6 @@
 import { Link, router, usePage } from '@inertiajs/react';
 import {
+    Bot,
     BrainCircuit,
     CheckCircle2,
     FileText,
@@ -32,6 +33,12 @@ const NAV_ITEMS = [
     { label: 'Notes', href: '/notes', match: (url: string) => url.startsWith('/notes'), icon: FileText },
     { label: 'Graph', href: '/graph', match: (url: string) => url.startsWith('/graph'), icon: Network },
     { label: 'Tasks', href: '/tasks', match: (url: string) => url.startsWith('/tasks'), icon: ListTodo },
+    {
+        label: 'Automations',
+        href: '/automations',
+        match: (url: string) => url.startsWith('/automations'),
+        icon: Bot,
+    },
     {
         label: 'Integrations',
         href: '/integrations',

@@ -73,10 +73,19 @@ export default function IntegrationsIndex({
         [capture_endpoint],
     );
 
+    const dailyHarvestEndpoint = `${app_url}/api/v1/daily-harvests`;
+
+    const harvestCurlSnippet = useMemo(
+        () =>
+            `curl -X POST "${dailyHarvestEndpoint}" \\\n  -H "Authorization: Bearer <YOUR_HARVEST_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"date":"2026-12-13","items":[{"source":"github","text":"Merged PR #42: Harvester endpoint","ref":"org/repo#42"}]}'`,
+        [dailyHarvestEndpoint],
+    );
+
     const endpoints = [
         { name: 'MCP Streamable HTTP', url: mcp_endpoint, auth: 'Bearer token (ability: mcp)' },
         { name: 'Capture Inbox Note', url: capture_endpoint, auth: 'Bearer token (ability: capture)' },
         { name: 'Web Clipper', url: web_clip_endpoint, auth: 'Bearer token (ability: capture)' },
+        { name: 'Daily Activity Harvester', url: dailyHarvestEndpoint, auth: 'Bearer token (ability: harvest)' },
         { name: 'Telegram Webhook', url: telegram_webhook_endpoint, auth: 'Header: X-Telegram-Bot-Api-Secret-Token' },
     ];
 
@@ -145,6 +154,19 @@ export default function IntegrationsIndex({
                         </div>
                         <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 dark:border-zinc-800">
                             <code>{captureCurlSnippet}</code>
+                        </pre>
+                    </div>
+
+                    <div className="rounded-xl border border-zinc-200 bg-white p-4 lg:col-span-2 dark:border-zinc-800 dark:bg-zinc-900/70">
+                        <div className="mb-3 flex items-center justify-between">
+                            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                <Terminal className="h-4 w-4 text-violet-400" />
+                                <span>Daily Harvester API cURL Example (POST /api/v1/daily-harvests)</span>
+                            </h2>
+                            <CopyButton text={harvestCurlSnippet} />
+                        </div>
+                        <pre className="overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-950 p-3 font-mono text-xs text-zinc-200 dark:border-zinc-800">
+                            <code>{harvestCurlSnippet}</code>
                         </pre>
                     </div>
                 </section>

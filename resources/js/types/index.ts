@@ -247,3 +247,39 @@ export interface ApiTokensIndexProps {
     tokens: ApiTokenItem[];
     available_abilities: string[];
 }
+
+export type AutomationTrigger = 'schedule' | 'manual';
+export type AutomationStatus = 'running' | 'succeeded' | 'failed';
+
+export interface AutomationRunItem {
+    id: number;
+    name: string;
+    trigger: AutomationTrigger;
+    status: AutomationStatus;
+    started_at: string;
+    finished_at: string | null;
+    summary: string;
+    output: string;
+}
+
+export interface InboxStats {
+    pending: number;
+    synthesized: number;
+    skipped: number;
+}
+
+export interface AutomationSummary {
+    name: string;
+    label: string;
+    description: string;
+    schedule_utc: string;
+    schedule_wib: string;
+    last_run_status: AutomationStatus | null;
+    last_run_at: string | null;
+}
+
+export interface AutomationsIndexProps {
+    runs: AutomationRunItem[];
+    inbox_stats: InboxStats;
+    automations: AutomationSummary[];
+}

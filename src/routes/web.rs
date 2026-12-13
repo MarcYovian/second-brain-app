@@ -3,7 +3,8 @@ use laravel::http::middleware::Throttle;
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    api_tokens, dashboard, graph, index_rebuilds, integrations, notes, search, sessions, tasks, vault_syncs,
+    api_tokens, automation_runs, dashboard, graph, index_rebuilds, integrations, notes, search, sessions, tasks,
+    vault_syncs,
 };
 
 pub fn routes(route: &mut Router) {
@@ -39,6 +40,9 @@ pub fn routes(route: &mut Router) {
         route.get("/api-tokens", api_tokens::index);
         route.post("/api-tokens", api_tokens::store);
         route.delete("/api-tokens/{api_token}", api_tokens::destroy);
+
+        route.get("/automations", automation_runs::index);
+        route.post("/automations", automation_runs::store);
 
         route.post("/vault-syncs", vault_syncs::store);
         route.post("/index-rebuilds", index_rebuilds::store);

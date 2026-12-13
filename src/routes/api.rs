@@ -4,8 +4,8 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::http::guards::ApiTokens;
-use crate::http::handlers::{captures, mcp, telegram_webhooks, web_clips};
-use crate::http::middleware::{RequireCaptureAbility, RequireMcpAbility, TelegramSecret};
+use crate::http::handlers::{captures, daily_harvests, mcp, telegram_webhooks, web_clips};
+use crate::http::middleware::{RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, TelegramSecret};
 
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
@@ -17,6 +17,12 @@ pub fn routes(route: &mut Router) {
             route.post("/captures", captures::store);
             route.post("/web-clips", web_clips::store);
         });
+
+    route.post("/v1/daily-harvests", daily_harvests::store).middleware((
+        Authenticate::via::<ApiTokens>(),
+        RequireHarvestAbility,
+        Throttle::per_minute(60).bucket("harvest"),
+    ));
 
     route
         .post("/v1/webhooks/telegram", telegram_webhooks::store)

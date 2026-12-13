@@ -1,0 +1,153 @@
+use laravel::model::{create, update};
+use laravel::str::Str;
+use serde_yaml_ng::{Mapping, Value};
+
+use crate::models::{AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, Note, record_run};
+use crate::vault::{
+    Vault, VaultPath, extract_tags, extract_title, index_single_note, parse_frontmatter, serialize_frontmatter,
+};
+
+const MAX_SLUG_CHARS: usize = 80;
+const MAX_UNIQUE_ATTEMPTS: usize = 1000;
+
+/// Synthesize pending notes in `00_raw/inbox/` into normalized wiki notes in `02_wiki/`.
+pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
+    record_run("inbox:synthesize", trigger, || async {
+        // Ensure any raw inbox files on disk are indexed before scanning `notes`.
+        for vp in vault.list_files(true, Some("md"))? {
+            if vp.as_str().starts_with("00_raw/inbox/") {
+                index_single_note(vault, vp.as_str(), false).await?;
+            }
+        }
+
+        let inbox_notes = Note::query()
+            .filter(Note::path.starts_with("00_raw/inbox/"))
+            .order_by(Note::path.asc())
+            .get()
+            .await?;
+
+        let mut synthesized: Vec<(String, String)> = Vec::new();
+        let mut skipped = 0usize;
+
+        for note in inbox_notes {
+            let item = match InboxItem::query()
+                .filter(InboxItem::note_id.eq(note.id))
+                .first()
+                .await?
+            {
+                Some(existing) => existing,
+                None => {
+                    create!(InboxItem {
+                        note_id: note.id,
+                        status: InboxItemStatus::Pending,
+                    })
+                    .await?
+                }
+            };
+
+            if item.status != InboxItemStatus::Pending {
+                skipped += 1;
+                continue;
+            }
+
+            let raw = match vault.read_file(&note.path) {
+                Ok(text) => text,
+                Err(_) => {
+                    skipped += 1;
+                    continue;
+                }
+            };
+
+            let parsed = parse_frontmatter(&raw)?;
+            let title = extract_title(&parsed.frontmatter, &parsed.body, &note.path);
+            let tags = extract_tags(&parsed.frontmatter, &parsed.body);
+            let target_path = unique_wiki_path(vault, &title, &note.path)?;
+
+            let mut fm = Mapping::new();
+            fm.insert(Value::String("title".into()), Value::String(title.clone()));
+            fm.insert(
+                Value::String("tags".into()),
+                Value::Sequence(tags.into_iter().map(Value::String).collect()),
+            );
+            fm.insert(
+                Value::String("source_inbox".into()),
+                Value::String(format!("[[{}]]", note.path)),
+            );
+
+            let body = if parsed.body.trim().is_empty() {
+                format!("\n# {title}\n")
+            } else {
+                format!("\n{}\n", parsed.body.trim())
+            };
+
+            let content = serialize_frontmatter(&fm, &body)?;
+            vault.write_atomic(&target_path, &content, false)?;
+            index_single_note(vault, &target_path, false).await?;
+
+            let mut item = item;
+            update!(item {
+                status: InboxItemStatus::Synthesized,
+                synthesized_into: Some(&target_path),
+                processed_at: Some(laravel::now().timestamp()),
+            })
+            .await?;
+
+            synthesized.push((note.path, target_path));
+        }
+
+        let summary = format!(
+            "Inbox synthesis complete: {} synthesized, {} skipped",
+            synthesized.len(),
+            skipped
+        );
+
+        let mut output = String::from("# Inbox Synthesis Report\n\n");
+        if synthesized.is_empty() {
+            output.push_str("- No pending inbox notes to synthesize.\n");
+        } else {
+            for (src, dst) in &synthesized {
+                output.push_str(&format!("- `{src}` -> `{dst}`\n"));
+            }
+        }
+        output.push_str(&format!("\nSkipped: {skipped}\n"));
+
+        Ok((summary, output))
+    })
+    .await
+}
+
+fn unique_wiki_path(vault: &Vault, title: &str, inbox_path: &str) -> laravel::Result<String> {
+    let fallback_stem = VaultPath::new(inbox_path)
+        .map(|vp| vp.file_stem().to_string())
+        .unwrap_or_else(|_| "note".to_string());
+
+    let slug = sanitize_slug(title, &sanitize_slug(&fallback_stem, "note"));
+
+    for attempt in 0..MAX_UNIQUE_ATTEMPTS {
+        let candidate = if attempt == 0 {
+            format!("02_wiki/{slug}.md")
+        } else {
+            format!("02_wiki/{slug}-{}.md", attempt + 1)
+        };
+
+        let (_, abs) = vault.resolve(&candidate)?;
+        if !abs.exists() {
+            return Ok(candidate);
+        }
+    }
+
+    Err(laravel::Error::msg(format!(
+        "exhausted unique wiki path attempts for 02_wiki/{slug}.md"
+    )))
+}
+
+fn sanitize_slug(raw: &str, fallback: &str) -> String {
+    let slug = raw.ascii().slug();
+    let trimmed: String = slug.chars().take(MAX_SLUG_CHARS).collect();
+    let clean = trimmed.trim_matches('-');
+    if clean.is_empty() {
+        fallback.to_string()
+    } else {
+        clean.to_string()
+    }
+}

@@ -34,6 +34,16 @@ impl Middleware for RequireCaptureAbility {
     }
 }
 
+/// Middleware requiring the `"harvest"` ability on the authenticated API token.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RequireHarvestAbility;
+
+impl Middleware for RequireHarvestAbility {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        require_ability_response(request, next, "harvest").await
+    }
+}
+
 async fn require_ability_response(request: Request, next: Next, ability: &str) -> laravel::Result<Response> {
     if !current_token_has_ability(ability) {
         return Ok((
