@@ -30,6 +30,10 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
         let mut skipped = 0usize;
 
         for note in inbox_notes {
+            if is_excluded_inbox_file(&note.path) {
+                continue;
+            }
+
             let item = match InboxItem::query()
                 .filter(InboxItem::note_id.eq(note.id))
                 .first()
@@ -82,7 +86,6 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
 
             let content = serialize_frontmatter(&fm, &body)?;
             vault.write_atomic(&target_path, &content, false)?;
-            index_single_note(vault, &target_path, false).await?;
 
             let mut item = item;
             update!(item {
@@ -91,6 +94,8 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
                 processed_at: Some(laravel::now().timestamp()),
             })
             .await?;
+
+            index_single_note(vault, &target_path, false).await?;
 
             synthesized.push((note.path, target_path));
         }
@@ -114,6 +119,11 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
         Ok((summary, output))
     })
     .await
+}
+
+fn is_excluded_inbox_file(path: &str) -> bool {
+    let filename = path.rsplit('/').next().unwrap_or(path);
+    filename.eq_ignore_ascii_case("readme.md") || filename.starts_with('_')
 }
 
 fn unique_wiki_path(vault: &Vault, title: &str, inbox_path: &str) -> laravel::Result<String> {

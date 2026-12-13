@@ -122,7 +122,7 @@ Script `scripts/host_harvester.py` hanya memakai stdlib Python 3 (tanpa virtuale
    ```
 3. Tambahkan jadwal di `crontab -e` (misalnya pukul 22:55 WIB setiap hari, sebelum `vault:sync` otomatis pukul 23:00 WIB):
    ```cron
-   55 22 * * * . /home/rodex/.config/second-brain-harvester.env && /usr/bin/python3 /path/ke/second-brain-app/scripts/host_harvester.py >> /home/rodex/.local/log/second-brain-harvester.log 2>&1
+   55 22 * * * set -a; . /home/rodex/.config/second-brain-harvester.env; set +a && /usr/bin/python3 /path/ke/second-brain-app/scripts/host_harvester.py >> /home/rodex/.local/log/second-brain-harvester.log 2>&1
    ```
 
 ---
