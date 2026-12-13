@@ -112,10 +112,15 @@ async fn vault_lint_detects_all_five_issue_categories_and_records_run(app: Appli
         true,
     )?;
 
-    // Excluded from orphan check: 00_raw/* and 03_daily/*
+    // Excluded from orphan & missing INDEX.md checks: 00_raw/*, 03_daily/*, 04_archive/*, _template.md, task_plan.md
     vault.write_atomic(
         "00_raw/inbox/raw-note.md",
         "---\ntitle: Raw\ntags:\n  - inbox\n---\nNo links here.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/raw-note-2.md",
+        "---\ntitle: Raw Two\ntags:\n  - inbox\n---\nStill excluded from index check.\n",
         true,
     )?;
     vault.write_atomic(
@@ -123,23 +128,55 @@ async fn vault_lint_detects_all_five_issue_categories_and_records_run(app: Appli
         "---\ntitle: Daily\ntags:\n  - daily\n---\nNo links here.\n",
         true,
     )?;
-
-    // Stale project (> 14 days)
     vault.write_atomic(
-        "04_projects/old-project.md",
+        "03_daily/2026-12-02.md",
+        "---\ntitle: Daily Two\ntags:\n  - daily\n---\nAlso excluded from index check.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "04_archive/old-1.md",
+        "---\ntitle: Archived One\ntags:\n  - archive\n---\nNo links here.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "04_archive/old-2.md",
+        "---\ntitle: Archived Two\ntags:\n  - archive\n---\nNo links here.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "task_plan.md",
+        "---\ntitle: Task Plan\ntags:\n  - meta\n---\nNo links here.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "01_projects/_template.md",
+        "---\ntitle: Project Template\ntags:\n  - template\n---\nNo links here.\n",
+        true,
+    )?;
+
+    // Stale project (> 14 days) in canonical 01_projects/
+    vault.write_atomic(
+        "01_projects/old-project.md",
         "---\ntitle: Old Project\ntags:\n  - project\n---\nLinks to [[alpha]].\n",
         true,
     )?;
 
     index_full_vault(&vault, false).await?;
 
+    let old_ts = laravel::now().minus(20.days()).timestamp();
     let mut project_note = Note::query()
-        .filter(Note::path.eq("04_projects/old-project.md"))
+        .filter(Note::path.eq("01_projects/old-project.md"))
         .first()
         .await?
         .expect("project note indexed");
-    let old_ts = laravel::now().minus(20.days()).timestamp();
     update!(project_note { modified_at: old_ts }).await?;
+
+    let mut template_note = Note::query()
+        .filter(Note::path.eq("01_projects/_template.md"))
+        .first()
+        .await?
+        .expect("template note indexed");
+    update!(template_note { modified_at: old_ts }).await?;
 
     app.command("vault:lint --manual")
         .await
@@ -162,8 +199,13 @@ async fn vault_lint_detects_all_five_issue_categories_and_records_run(app: Appli
     assert!(run.output.contains("02_wiki/single/no-fm.md"));
     assert!(run.output.contains("02_wiki/concepts/"));
     assert!(!run.output.contains("02_wiki/indexed/"));
+    assert!(!run.output.contains("00_raw/inbox/"));
+    assert!(!run.output.contains("03_daily/"));
+    assert!(!run.output.contains("04_archive/"));
+    assert!(!run.output.contains("01_projects/_template.md"));
+    assert!(!run.output.contains("task_plan.md"));
     assert!(run.output.contains("missing-target"));
-    assert!(run.output.contains("04_projects/old-project.md"));
+    assert!(run.output.contains("01_projects/old-project.md"));
     assert!(!run.output.contains("- `00_raw/inbox/raw-note.md`\n"));
 
     Ok(())

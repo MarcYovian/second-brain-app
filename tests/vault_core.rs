@@ -267,6 +267,19 @@ Skip [Web](https://example.com/docs) and `[[inline_ignored]]`.
 }
 
 #[test]
+fn extract_links_skips_file_uris_while_keeping_broken_internal_links() {
+    let body = "\
+Host ref [[file:///tmp/foo.md]] and markdown [doc](file:///home/foo.md).
+Broken internal [[missing-note]] link.
+";
+
+    let links = extract_links(body);
+    let targets: Vec<&str> = links.iter().map(|l| l.target_path.as_str()).collect();
+    assert_eq!(targets, vec!["missing-note"]);
+    assert_eq!(links[0].line, 2);
+}
+
+#[test]
 fn task_extraction_and_toggling() {
     let raw = "---\npriority: low\n---\n# Today\n- [ ] Write parser [high] due: 2026-12-20\n- [/] Wire indexer !medium 📅 2026-12-21\n- [X] Ship spike priority: high\n- [ ] Inherit frontmatter priority\n```md\n- [ ] Ignore code block task\n```\n";
 

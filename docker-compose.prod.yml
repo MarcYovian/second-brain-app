@@ -1,0 +1,14 @@
+# Production override for SSH deploy key mounting (ADR-004 / D19).
+# Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+services:
+    app:
+        volumes:
+            - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro
+
+    queue:
+        volumes:
+            - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro
+
+    scheduler:
+        volumes:
+            - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro

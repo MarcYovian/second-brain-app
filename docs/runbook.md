@@ -1,0 +1,175 @@
+# Runbook Operasi & Cutover Produksi (`second-brain-app`)
+
+Panduan ringkas untuk deploy produksi, konfigurasi SSH deploy key vault, bootstrap user/token, cron host harvester, cutover dari stack lama, serta backup/rollback PostgreSQL.
+
+---
+
+## 1. Prasyarat & Konfigurasi `.env` Produksi
+
+Pastikan prasyarat berikut sudah siap di host:
+
+- Docker Engine + Docker Compose v2 (`docker compose`).
+- Jaringan Docker eksternal `cloudflare_net` sudah ada (`docker network inspect cloudflare_net`). Jika belum, buat dulu dengan `docker network create cloudflare_net`.
+- Folder vault lokal (`second-brain`) sudah rapi (symlink `00_inbox` dan folder `scripts/` sudah dihapus).
+
+Salin `.env.example` menjadi `.env` di direktori `second-brain-app`, lalu sesuaikan variabel produksi berikut (jangan pernah menaruh atau mencetak nilai rahasia asli ke git/log):
+
+- `APP_ENV=production`
+- `APP_DEBUG=false`
+- `APP_URL=https://<domain-produksi-anda>`
+- `APP_KEY=` - buat dengan perintah:
+  ```bash
+  docker compose run --rm app /app/second-brain-app key:generate --show
+  ```
+- `POSTGRES_DB=second_brain`
+- `POSTGRES_USER=second_brain`
+- `POSTGRES_PASSWORD=<password-kuat-postgres>`
+- `DATABASE_URL=postgres://second_brain:<password-kuat-postgres>@postgres:5432/second_brain`
+- `VAULT_HOST_PATH=/path/absolut/ke/vault`
+- `VAULT_SSH_DIR=/path/absolut/ke/vault-ssh` (dipakai oleh `docker-compose.prod.yml`)
+- `GIT_AUTHOR_NAME="Second Brain"` dan `GIT_AUTHOR_EMAIL=<email-commit-anda>`
+- `GIT_COMMITTER_NAME="${GIT_AUTHOR_NAME}"` dan `GIT_COMMITTER_EMAIL="${GIT_AUTHOR_EMAIL}"`
+- `TELEGRAM_BOT_TOKEN=<token-bot-telegram>`
+- `TELEGRAM_WEBHOOK_SECRET=<string-acak-rahasiakan>`
+- `TELEGRAM_ALLOWED_CHAT_ID=<chat-id-telegram-anda>`
+
+Pastikan `.env` memiliki permission terbatas (`chmod 600 .env`) dan tidak pernah di-commit ke git.
+
+---
+
+## 2. Setup SSH Deploy Key (Vault Git Push) & `docker-compose.prod.yml`
+
+Sesuai ADR-004 dan D19, container `app`, `queue`, dan `scheduler` berjalan sebagai `appuser` (UID `1000`) dan memakai SSH deploy key khusus repo `MarcYovian/second-brain` (read-write) yang di-mount read-only ke `/home/appuser/.ssh`.
+
+1. Buat direktori SSH khusus deploy key di host (misal di luar repo):
+   ```bash
+   mkdir -p /home/rodex/.ssh-second-brain-vault
+   chmod 700 /home/rodex/.ssh-second-brain-vault
+   ssh-keygen -t ed25519 -N "" -C "second-brain-app-deploy" -f /home/rodex/.ssh-second-brain-vault/id_ed25519
+   ssh-keyscan -t ed25519 github.com > /home/rodex/.ssh-second-brain-vault/known_hosts
+   chmod 600 /home/rodex/.ssh-second-brain-vault/id_ed25519
+   chmod 644 /home/rodex/.ssh-second-brain-vault/id_ed25519.pub /home/rodex/.ssh-second-brain-vault/known_hosts
+   ```
+2. Buka repo GitHub `MarcYovian/second-brain` -> **Settings** -> **Deploy keys** -> **Add deploy key**:
+   - Paste isi `id_ed25519.pub`.
+   - Centang **Allow write access**.
+3. Pastikan remote `origin` di repo vault host memakai URL SSH:
+   ```bash
+   git -C /path/ke/vault remote set-url origin git@github.com:MarcYovian/second-brain.git
+   ```
+4. Set `VAULT_SSH_DIR=/home/rodex/.ssh-second-brain-vault` di `.env`, lalu cek konfigurasi compose:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
+   ```
+
+---
+
+## 3. Bootstrap Awal
+
+1. Build dan jalankan seluruh stack produksi:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+   ```
+2. Verifikasi health endpoint dan status container:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+   curl -fsS http://127.0.0.1:8098/up
+   ```
+3. Uji akses SSH Git dari dalam container `app` sebelum mengaktifkan sinkronisasi harian:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app git -C /vault ls-remote origin
+   ```
+4. Buat akun user tunggal (tidak ada halaman registrasi publik):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app user:create --email "<email-anda>" --name "<nama-anda>" --password "<password-kuat>"
+   ```
+5. Buat API token terpisah sesuai ability (`mcp`, `capture`, `harvest`). Simpan token yang dicetak karena hanya muncul sekali:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app token:create --email "<email-anda>" --name "mcp-client" --abilities "mcp"
+
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app token:create --email "<email-anda>" --name "capture-clipper" --abilities "capture"
+
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app token:create --email "<email-anda>" --name "host-harvester" --abilities "harvest"
+   ```
+6. Bangun index penuh vault ke PostgreSQL + pgvector:
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app vault:index --force
+   ```
+
+---
+
+## 4. Setup Cron di Host untuk `scripts/host_harvester.py`
+
+Script `scripts/host_harvester.py` hanya memakai stdlib Python 3 (tanpa virtualenv/pip).
+
+1. Uji dry-run di host terlebih dahulu:
+   ```bash
+   python3 /path/ke/second-brain-app/scripts/host_harvester.py \
+     --dry-run \
+     --repos "/path/ke/repo1,/path/ke/repo2"
+   ```
+2. Simpan token `harvest` di file environment khusus host dengan permission ketat (misal `/home/rodex/.config/second-brain-harvester.env`, `chmod 600`):
+   ```ini
+   SECOND_BRAIN_URL=https://<domain-produksi-anda>
+   SECOND_BRAIN_HARVEST_TOKEN=<token-ability-harvest>
+   HARVEST_REPOS=/path/ke/repo1,/path/ke/repo2
+   HARVEST_AUTHOR=<nama-atau-email-git-opsional>
+   ```
+3. Tambahkan jadwal di `crontab -e` (misalnya pukul 22:55 WIB setiap hari, sebelum `vault:sync` otomatis pukul 23:00 WIB):
+   ```cron
+   55 22 * * * . /home/rodex/.config/second-brain-harvester.env && /usr/bin/python3 /path/ke/second-brain-app/scripts/host_harvester.py >> /home/rodex/.local/log/second-brain-harvester.log 2>&1
+   ```
+
+---
+
+## 5. Checklist Cutover
+
+Jalankan urutan ini saat siap berpindah dari stack lama ke `second-brain-app`:
+
+- [ ] **Push cleanup vault**: review commit lokal di repo vault (`git log -n 3` dan `git status`), lalu `git push origin main`.
+- [ ] **Arahkan Cloudflare Tunnel**: ubah target service di konfigurasi Cloudflare Tunnel menjadi `http://second_brain_app:8000` (berada di jaringan `cloudflare_net`).
+- [ ] **Update AI clients (MCP)**: arahkan URL server MCP ke `https://<domain-produksi-anda>/api/mcp` dengan header `Authorization: Bearer <token-ability-mcp>` (tanpa query string token, transport Streamable HTTP).
+- [ ] **Update Telegram Webhook**: daftarkan ulang webhook bot ke `https://<domain-produksi-anda>/api/v1/webhooks/telegram` dengan parameter `secret_token` sama persis seperti `TELEGRAM_WEBHOOK_SECRET` di `.env`:
+  ```bash
+  curl -fsS -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
+    -d "url=https://<domain-produksi-anda>/api/v1/webhooks/telegram" \
+    -d "secret_token=<TELEGRAM_WEBHOOK_SECRET>"
+  ```
+- [ ] **Verifikasi end-to-end**: buka UI web, tes `/api/mcp` (`tools/list`), kirim capture uji, dan cek halaman `/automations`.
+- [ ] **Rotasi token lama**: cabut/hapus seluruh API token dan secret lama yang dipakai stack lama.
+- [ ] **Matikan stack lama**: hentikan service/container `second-brain-mcp` dan `second-brain-web`, lalu nonaktifkan cron harvester lama.
+- [ ] **Arsipkan repo lama**: setelah stabil, arsipkan repositori `second-brain-mcp` dan `second-brain-web` di GitHub (Read-only Archive).
+
+---
+
+## 6. Backup/Restore PostgreSQL & Rollback
+
+### Backup PostgreSQL
+
+```bash
+mkdir -p /home/rodex/backups/second-brain
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
+  pg_dump -U second_brain -d second_brain -Fc > "/home/rodex/backups/second-brain/sb-$(date +%F).dump"
+```
+
+### Restore PostgreSQL
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.prod.yml stop app queue scheduler watcher
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
+  pg_restore -U second_brain -d second_brain --clean --if-exists < "/home/rodex/backups/second-brain/sb-YYYY-MM-DD.dump"
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+```
+
+Catatan: file Markdown di vault tetap sumber kebenaran. Jika hanya index pencarian/task yang bermasalah, cukup jalankan `vault:index --force` tanpa restore DB.
+
+### Rollback Cepat
+
+1. Arahkan kembali Cloudflare Tunnel ke upstream stack lama.
+2. Kembalikan webhook Telegram ke endpoint stack lama (jika sebelumnya sudah dipindahkan).
+3. Jalankan kembali container/service stack lama dan hentikan stack baru sementara (`docker compose -f docker-compose.yml -f docker-compose.prod.yml stop app queue scheduler watcher`) sambil mempertahankan data vault dan dump PostgreSQL untuk investigasi.

@@ -133,10 +133,22 @@ pub fn resolve_link_target(target: &str, known_paths: &[String]) -> Option<Strin
     matches.first().map(|p| (*p).clone())
 }
 
+fn is_external_uri(target: &str) -> bool {
+    let lower = target.trim().to_ascii_lowercase();
+    lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || lower.starts_with("mailto:")
+        || lower.starts_with("tel:")
+        || lower.starts_with("file://")
+}
+
 fn normalize_wikilink_target(inner: &str) -> Option<String> {
     let before_alias = inner.split('|').next().unwrap_or(inner);
     let before_heading = before_alias.split('#').next().unwrap_or(before_alias);
     let trimmed = before_heading.trim().replace('\\', "/");
+    if is_external_uri(&trimmed) {
+        return None;
+    }
     let clean = trimmed.trim_start_matches("./").trim_start_matches('/');
     if clean.is_empty() {
         None
@@ -147,16 +159,7 @@ fn normalize_wikilink_target(inner: &str) -> Option<String> {
 
 fn normalize_markdown_link_target(raw_url: &str) -> Option<String> {
     let trimmed = raw_url.trim();
-    if trimmed.is_empty() || trimmed.starts_with('#') {
-        return None;
-    }
-
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
-        || lower.starts_with("mailto:")
-        || lower.starts_with("tel:")
-    {
+    if trimmed.is_empty() || trimmed.starts_with('#') || is_external_uri(trimmed) {
         return None;
     }
 

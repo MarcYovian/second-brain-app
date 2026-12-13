@@ -65,14 +65,14 @@ pub async fn inspect(vault: &Vault) -> laravel::Result<VaultLintReport> {
             missing_frontmatter.push((note.path.clone(), missing_fields));
         }
 
-        if !note.folder.is_empty() {
+        if !note.folder.is_empty() && !is_template_note(&note.path) {
             *folder_counts.entry(note.folder.clone()).or_insert(0) += 1;
         }
     }
 
     let mut missing_index_folders = Vec::new();
     for (folder, count) in folder_counts {
-        if count < 2 {
+        if count < 2 || is_excluded_index_folder(&folder) {
             continue;
         }
         let index_rel = format!("{folder}/INDEX.md");
@@ -103,12 +103,11 @@ pub async fn inspect(vault: &Vault) -> laravel::Result<VaultLintReport> {
     let mut stale_projects = Vec::new();
 
     for note in &notes {
-        let is_excluded_orphan = note.path.starts_with("00_raw/") || note.path.starts_with("03_daily/");
-        if !is_excluded_orphan && !outlink_notes.contains(&note.id) && !inlink_notes.contains(&note.id) {
+        if !is_excluded_orphan(&note.path) && !outlink_notes.contains(&note.id) && !inlink_notes.contains(&note.id) {
             orphan_notes.push(note.path.clone());
         }
 
-        if note.path.starts_with("04_projects/") && note.modified_at < stale_cutoff {
+        if is_project_note(&note.path) && note.modified_at < stale_cutoff {
             stale_projects.push((note.path.clone(), note.modified_at.format("%Y-%m-%d")));
         }
     }
@@ -120,6 +119,29 @@ pub async fn inspect(vault: &Vault) -> laravel::Result<VaultLintReport> {
         orphan_notes,
         stale_projects,
     })
+}
+
+fn is_template_note(path: &str) -> bool {
+    path.rsplit('/').next().is_some_and(|name| name == "_template.md")
+}
+
+fn is_excluded_index_folder(folder: &str) -> bool {
+    const EXCLUDED: [&str; 3] = ["00_raw", "03_daily", "04_archive"];
+    EXCLUDED
+        .iter()
+        .any(|prefix| folder == *prefix || folder.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/')))
+}
+
+fn is_excluded_orphan(path: &str) -> bool {
+    path.starts_with("00_raw/")
+        || path.starts_with("03_daily/")
+        || path.starts_with("04_archive/")
+        || path == "task_plan.md"
+        || is_template_note(path)
+}
+
+fn is_project_note(path: &str) -> bool {
+    (path.starts_with("01_projects/") || path.starts_with("04_projects/")) && !is_template_note(path)
 }
 
 fn has_frontmatter_title(frontmatter: &serde_json::Value) -> bool {
