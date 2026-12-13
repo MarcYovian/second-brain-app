@@ -1,16 +1,37 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" class="dark">
     <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#09090b">
+        <meta name="apple-mobile-web-app-capable" content="yes">
+        <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+        <link rel="manifest" href="/manifest.webmanifest">
+        <link rel="icon" type="image/svg+xml" href="/icons/icon.svg">
+        <link rel="apple-touch-icon" href="/icons/icon-192.png">
         <link rel="preconnect" href="https://fonts.bunny.net">
-        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600|instrument-serif:400,400i">
+        <link rel="stylesheet" href="https://fonts.bunny.net/css?family=instrument-sans:400,500,600,700|jetbrains-mono:400,500">
+        <script>
+            (function () {
+                try {
+                    var stored = localStorage.getItem('sb-theme');
+                    var isLight = stored === 'light';
+                    document.documentElement.classList.toggle('dark', !isLight);
+                    var meta = document.querySelector('meta[name="theme-color"]');
+                    if (meta) {
+                        meta.setAttribute('content', isLight ? '#fafafa' : '#09090b');
+                    }
+                } catch (_err) {
+                    document.documentElement.classList.add('dark');
+                }
+            })();
+        </script>
 
         {{ vite_react_refresh() }}
         {{ vite("resources/js/app.tsx", "resources/js/pages/" ~ page.component ~ ".tsx") }}
         {{ inertia_head }}
     </head>
-    <body class="antialiased">
+    <body class="bg-zinc-50 text-zinc-900 antialiased selection:bg-violet-500/30 selection:text-violet-900 dark:bg-zinc-950 dark:text-zinc-100 dark:selection:text-violet-100">
         {{ inertia }}
     </body>
 </html>

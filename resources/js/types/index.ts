@@ -1,0 +1,249 @@
+export type TaskStatus = 'todo' | 'in_progress' | 'done';
+export type TaskPriority = 'high' | 'medium' | 'low';
+export type SearchMode = 'hybrid' | 'text' | 'semantic';
+
+export interface AuthUser {
+    id: number;
+    name: string;
+    email: string;
+}
+
+export interface SharedProps {
+    name: string;
+    auth: {
+        user: AuthUser | null;
+    };
+    status: string | null;
+    [key: string]: unknown;
+}
+
+export interface FlashData {
+    toast?: string;
+    created_token?: string;
+    [key: string]: unknown;
+}
+
+export interface DashboardStats {
+    total_notes: number;
+    total_chunks: number;
+    total_links: number;
+    broken_links: number;
+    tasks_todo: number;
+    tasks_in_progress: number;
+    tasks_done: number;
+    inbox_count: number;
+    api_tokens_count: number;
+}
+
+export interface NoteSummary {
+    id: number;
+    path: string;
+    title: string;
+    folder: string;
+    tags: string[];
+    modified_at: string;
+}
+
+export interface DashboardTask {
+    id: number;
+    note_id: number;
+    note_title: string;
+    note_path: string;
+    line: number;
+    text: string;
+    status: TaskStatus;
+    priority: TaskPriority;
+    due_on: string | null;
+}
+
+export interface FolderCount {
+    folder: string;
+    count: number;
+}
+
+export interface DashboardShowProps {
+    stats: DashboardStats;
+    recent_notes: NoteSummary[];
+    upcoming_tasks: DashboardTask[];
+    folders: FolderCount[];
+}
+
+export interface NoteTreeItem {
+    id: number;
+    path: string;
+    title: string;
+    folder: string;
+}
+
+export interface NotesFilters {
+    folder: string | null;
+    tag: string | null;
+    q: string | null;
+}
+
+export interface NotesIndexProps {
+    notes: NoteSummary[];
+    all_notes_tree: NoteTreeItem[];
+    folders: string[];
+    tags: string[];
+    filters: NotesFilters;
+}
+
+export interface NotesCreateProps {
+    folders: string[];
+    default_folder: string | null;
+}
+
+export interface NoteDetail {
+    id: number;
+    path: string;
+    title: string;
+    folder: string;
+    frontmatter: Record<string, unknown>;
+    tags: string[];
+    modified_at: string;
+    indexed_at: string;
+}
+
+export interface OutlinkItem {
+    id: number;
+    target_path: string;
+    target_note_id: number | null;
+    target_title: string | null;
+    line: number;
+    context: string;
+}
+
+export interface BacklinkItem {
+    id: number;
+    source_note_id: number;
+    source_title: string;
+    source_path: string;
+    line: number;
+    context: string;
+}
+
+export interface NoteTaskItem {
+    id: number;
+    note_id: number;
+    line: number;
+    text: string;
+    status: TaskStatus;
+    priority: TaskPriority;
+    due_on: string | null;
+}
+
+export interface NoteMapItem {
+    id: number;
+    path: string;
+    title: string;
+}
+
+export interface NotesShowProps {
+    note: NoteDetail;
+    content: string;
+    missing_on_disk: boolean;
+    outlinks: OutlinkItem[];
+    backlinks: BacklinkItem[];
+    tasks: NoteTaskItem[];
+    note_map: NoteMapItem[];
+}
+
+export interface NotesEditProps {
+    note: NoteDetail;
+    content: string;
+    missing_on_disk: boolean;
+}
+
+export interface GraphNode {
+    id: number;
+    path: string;
+    title: string;
+    folder: string;
+    tags: string[];
+    link_count: number;
+}
+
+export interface GraphEdge {
+    id: number;
+    source: number;
+    target: number;
+    target_path: string;
+}
+
+export interface GraphShowProps {
+    nodes: GraphNode[];
+    edges: GraphEdge[];
+    broken_links_count: number;
+    folders: string[];
+}
+
+export interface BoardTask {
+    id: number;
+    note_id: number;
+    note_title: string;
+    note_path: string;
+    note_folder: string;
+    line: number;
+    text: string;
+    status: TaskStatus;
+    priority: TaskPriority;
+    due_on: string | null;
+}
+
+export interface TasksFilters {
+    priority: TaskPriority | null;
+    folder: string | null;
+    q: string | null;
+}
+
+export interface TasksIndexProps {
+    tasks: BoardTask[];
+    filters: TasksFilters;
+    folders: string[];
+}
+
+export interface SearchHit {
+    note_id: number;
+    chunk_id: number;
+    path: string;
+    title: string;
+    heading: string;
+    breadcrumb: string;
+    snippet: string;
+    folder: string;
+}
+
+export interface SearchResponse {
+    query: string;
+    mode: SearchMode;
+    results: SearchHit[];
+}
+
+export interface McpToolSummary {
+    name: string;
+    description: string;
+}
+
+export interface IntegrationsIndexProps {
+    app_url: string;
+    mcp_endpoint: string;
+    capture_endpoint: string;
+    web_clip_endpoint: string;
+    telegram_webhook_endpoint: string;
+    tools: McpToolSummary[];
+}
+
+export interface ApiTokenItem {
+    id: number;
+    name: string;
+    abilities: string[];
+    last_used_at: string | null;
+    expires_at: string | null;
+    created_at: string;
+}
+
+export interface ApiTokensIndexProps {
+    tokens: ApiTokenItem[];
+    available_abilities: string[];
+}

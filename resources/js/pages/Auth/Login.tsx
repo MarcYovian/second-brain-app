@@ -1,4 +1,5 @@
 import { Head, useForm } from '@inertiajs/react';
+import { BrainCircuit, Lock } from 'lucide-react';
 import type { FormEvent } from 'react';
 
 export default function Login() {
@@ -17,16 +18,26 @@ export default function Login() {
         <>
             <Head title="Sign in" />
 
-            <div className="flex min-h-screen items-center justify-center bg-[#FDFDFC] p-6 text-[#1b1b18] dark:bg-[#0a0a0a] dark:text-[#EDEDEC]">
-                <main className="w-full max-w-md rounded-lg bg-white p-8 shadow-[0px_1px_2px_rgba(0,0,0,0.04),0px_12px_32px_-12px_rgba(0,0,0,0.1)] ring-1 ring-[#1a1a00]/15 dark:bg-[#161615] dark:shadow-none dark:ring-[#fffaed]/15">
-                    <h1 className="mb-1 text-xl font-medium">Sign in</h1>
-                    <p className="mb-6 text-sm text-[#706f6c] dark:text-[#A1A09A]">
-                        Access your Second Brain workspace.
-                    </p>
+            <div className="flex min-h-screen items-center justify-center bg-zinc-50 p-6 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+                <main className="w-full max-w-md rounded-2xl border border-zinc-200 bg-white p-8 shadow-xl dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="mb-6 flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-violet-600 text-white shadow-sm">
+                            <BrainCircuit className="h-5 w-5" />
+                        </div>
+                        <div>
+                            <h1 className="text-lg font-semibold tracking-tight">Second Brain</h1>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                                Sign in to access your Obsidian vault workspace.
+                            </p>
+                        </div>
+                    </div>
 
                     <form onSubmit={handleSubmit} className="space-y-4">
                         <div>
-                            <label htmlFor="email" className="mb-1 block text-sm font-medium">
+                            <label
+                                htmlFor="email"
+                                className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                            >
                                 Email
                             </label>
                             <input
@@ -36,16 +47,17 @@ export default function Login() {
                                 autoComplete="email"
                                 required
                                 value={data.email}
-                                onChange={(e) => setData('email', e.target.value)}
-                                className="w-full rounded-sm border border-[#e3e3e0] bg-transparent px-3 py-2 text-sm outline-none focus:border-[#1b1b18] dark:border-[#3E3E3A] dark:focus:border-[#eeeeec]"
+                                onChange={(event) => setData('email', event.target.value)}
+                                className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
                             />
-                            {errors.email && (
-                                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.email}</p>
-                            )}
+                            {errors.email && <p className="mt-1 text-xs text-rose-500">{errors.email}</p>}
                         </div>
 
                         <div>
-                            <label htmlFor="password" className="mb-1 block text-sm font-medium">
+                            <label
+                                htmlFor="password"
+                                className="mb-1.5 block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                            >
                                 Password
                             </label>
                             <input
@@ -55,31 +67,30 @@ export default function Login() {
                                 autoComplete="current-password"
                                 required
                                 value={data.password}
-                                onChange={(e) => setData('password', e.target.value)}
-                                className="w-full rounded-sm border border-[#e3e3e0] bg-transparent px-3 py-2 text-sm outline-none focus:border-[#1b1b18] dark:border-[#3E3E3A] dark:focus:border-[#eeeeec]"
+                                onChange={(event) => setData('password', event.target.value)}
+                                className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
                             />
-                            {errors.password && (
-                                <p className="mt-1 text-xs text-red-600 dark:text-red-400">{errors.password}</p>
-                            )}
+                            {errors.password && <p className="mt-1 text-xs text-rose-500">{errors.password}</p>}
                         </div>
 
-                        <label className="flex items-center gap-2 text-sm text-[#706f6c] dark:text-[#A1A09A]">
+                        <label className="flex items-center gap-2 text-xs text-zinc-600 dark:text-zinc-400">
                             <input
                                 type="checkbox"
                                 name="remember"
                                 checked={data.remember}
-                                onChange={(e) => setData('remember', e.target.checked)}
-                                className="rounded-sm border-[#e3e3e0] dark:border-[#3E3E3A]"
+                                onChange={(event) => setData('remember', event.target.checked)}
+                                className="rounded border-zinc-300 text-violet-600 focus:ring-violet-500 dark:border-zinc-700 dark:bg-zinc-950"
                             />
-                            <span>Remember me</span>
+                            <span>Remember this session</span>
                         </label>
 
                         <button
                             type="submit"
                             disabled={processing}
-                            className="w-full rounded-sm border border-black bg-[#1b1b18] px-5 py-2 text-sm font-medium text-white hover:bg-black disabled:opacity-50 dark:border-[#eeeeec] dark:bg-[#eeeeec] dark:text-[#1C1C1A] dark:hover:bg-white"
+                            className="flex w-full items-center justify-center gap-2 rounded-lg bg-violet-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-violet-500 disabled:opacity-50"
                         >
-                            {processing ? 'Signing in...' : 'Sign in'}
+                            <Lock className="h-4 w-4" />
+                            <span>{processing ? 'Signing in...' : 'Sign in'}</span>
                         </button>
                     </form>
                 </main>
