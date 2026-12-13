@@ -176,6 +176,7 @@ jobs:
             DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/second_brain
             VAULT_PATH: /tmp/sb-ci-e2e-vault
             FASTEMBED_CACHE_PATH: /tmp/fastembed_cache
+            ORT_DYLIB_PATH: /tmp/onnxruntime/lib/libonnxruntime.so
             SESSION_DRIVER: database
             CACHE_STORE: database
             QUEUE_CONNECTION: database
@@ -205,6 +206,21 @@ jobs:
               with:
                   path: /tmp/fastembed_cache
                   key: fastembed-paraphrase-minilm-l12-v2
+
+            - name: Cache and install official ONNX Runtime (non-AVX2 compatible)
+              uses: actions/cache@v4
+              id: cache-ort
+              with:
+                  path: /tmp/onnxruntime
+                  key: onnxruntime-linux-x64-1.32.0
+
+            - name: Download ONNX Runtime 1.32.0
+              if: steps.cache-ort.outputs.cache-hit != 'true'
+              run: |
+                  curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v1.32.0/onnxruntime-linux-x64-1.32.0.tgz" -o /tmp/ort.tgz
+                  rm -rf /tmp/onnxruntime && mkdir -p /tmp/onnxruntime
+                  tar -xzf /tmp/ort.tgz --strip-components=1 -C /tmp/onnxruntime
+                  rm -f /tmp/ort.tgz
 
             - uses: actions/setup-node@v4
               with:
