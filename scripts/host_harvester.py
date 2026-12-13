@@ -142,6 +142,7 @@ def post_harvest(base_url: str, token: str, payload: dict[str, object]) -> tuple
             "Authorization": f"Bearer {token}",
             "Content-Type": "application/json",
             "Accept": "application/json",
+            "User-Agent": "second-brain-harvester/1.0",
         },
     )
     with urllib.request.urlopen(req, timeout=30) as resp:

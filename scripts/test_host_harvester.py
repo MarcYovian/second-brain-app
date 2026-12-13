@@ -220,6 +220,7 @@ class HostHarvesterTest(unittest.TestCase):
         self.assertEqual(captured_req["headers"]["authorization"], "Bearer secret-token-xyz")
         self.assertEqual(captured_req["headers"]["content-type"], "application/json")
         self.assertEqual(captured_req["headers"]["accept"], "application/json")
+        self.assertEqual(captured_req["headers"]["user-agent"], "second-brain-harvester/1.0")
         self.assertEqual(captured_req["body"], payload)
         self.assertEqual(captured_req["timeout"], 30)
 
