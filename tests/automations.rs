@@ -5,7 +5,7 @@ use app::actions::{
     HarvestInput, HarvestItem, daily_harvest, daily_reminder, inbox_synthesis, vault_sync, weekly_review,
 };
 use app::config::VaultConfig;
-use app::jobs::SynthesizeInbox;
+use app::jobs::{GenerateWeeklyReview, SynthesizeInbox};
 use app::models::{AutomationRun, AutomationStatus, AutomationTrigger, InboxItem, InboxItemStatus, Note};
 use app::vault::{GitIdentity, PeriodType, Vault, index_full_vault, index_single_note, periodic_note_path};
 use laravel::http::{Method, client};
@@ -505,6 +505,120 @@ async fn vault_sync_records_success_and_alerts_telegram_on_git_failure(_app: App
 
     let log = run_git(remote_dir.path(), &["log", "-1", "--pretty=%s"]);
     assert!(log.contains("vault: sync"));
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn inbox_synthesis_skips_readme_and_underscore_templates(_app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+
+    vault.write_atomic(
+        "00_raw/inbox/README.md",
+        "---\ntitle: Inbox Guide\ntags:\n  - docs\n---\n\nUsage instructions.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/readme.md",
+        "---\ntitle: Lowercase Readme\ntags:\n  - docs\n---\n\nMore instructions.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/_template.md",
+        "---\ntitle: Inbox Template\ntags:\n  - template\n---\n\nTemplate body.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/2026-12-13-valid-note.md",
+        "---\ntitle: Valid Inbox Note\ntags:\n  - idea\n---\n\nActual captured thought.\n",
+        true,
+    )?;
+
+    let run = inbox_synthesis::run(&vault, AutomationTrigger::Schedule).await?;
+    assert_eq!(run.status, AutomationStatus::Succeeded);
+    assert!(run.summary.contains("1 synthesized, 0 skipped"));
+
+    assert!(vault.read_file("02_wiki/valid-inbox-note.md").is_ok());
+    assert!(vault.read_file("02_wiki/inbox-guide.md").is_err());
+    assert!(vault.read_file("02_wiki/lowercase-readme.md").is_err());
+    assert!(vault.read_file("02_wiki/inbox-template.md").is_err());
+    assert!(vault.read_file("02_wiki/readme.md").is_err());
+    assert!(vault.read_file("02_wiki/template.md").is_err());
+
+    for excluded_path in [
+        "00_raw/inbox/README.md",
+        "00_raw/inbox/readme.md",
+        "00_raw/inbox/_template.md",
+    ] {
+        let note = Note::query()
+            .filter(Note::path.eq(excluded_path))
+            .first()
+            .await?
+            .expect("excluded inbox file should remain indexed as a normal note");
+        let item = InboxItem::query()
+            .filter(InboxItem::note_id.eq(note.id))
+            .first()
+            .await?;
+        assert!(
+            item.is_none(),
+            "excluded file {excluded_path} must not create an InboxItem row"
+        );
+    }
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn scheduled_jobs_execute_cleanly_via_handle(_app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+
+    vault.write_atomic(
+        "00_raw/inbox/2026-12-13-job-note.md",
+        "---\ntitle: Job Note\ntags:\n  - queue\n---\n\nSynthesized via job handle.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "04_projects/job-review.md",
+        "---\ntitle: Job Review Project\ntags:\n  - project\n---\n\n- [ ] Verify queue worker [high]\n",
+        true,
+    )?;
+    index_full_vault(&vault, false).await?;
+
+    SynthesizeInbox {
+        trigger: "schedule".to_string(),
+    }
+    .handle()
+    .await?;
+
+    let synth_run = AutomationRun::query()
+        .filter(AutomationRun::name.eq("inbox:synthesize"))
+        .order_by(AutomationRun::id.desc())
+        .first()
+        .await?
+        .expect("inbox:synthesize run recorded");
+    assert_eq!(synth_run.trigger, AutomationTrigger::Schedule);
+    assert_eq!(synth_run.status, AutomationStatus::Succeeded);
+    assert!(vault.read_file("02_wiki/job-note.md").is_ok());
+
+    GenerateWeeklyReview {
+        trigger: "schedule".to_string(),
+    }
+    .handle()
+    .await?;
+
+    let review_run = AutomationRun::query()
+        .filter(AutomationRun::name.eq("review:weekly"))
+        .order_by(AutomationRun::id.desc())
+        .first()
+        .await?
+        .expect("review:weekly run recorded");
+    assert_eq!(review_run.trigger, AutomationTrigger::Schedule);
+    assert_eq!(review_run.status, AutomationStatus::Succeeded);
+
+    let weekly_path = periodic_note_path(PeriodType::Weekly, laravel::now().date());
+    let weekly_content = vault.read_file(weekly_path.as_str())?;
+    assert!(weekly_content.contains("## Weekly Review"));
+    assert!(weekly_content.contains("- Todo: 1"));
 
     Ok(())
 }
