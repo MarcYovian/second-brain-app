@@ -15,6 +15,8 @@ use super::links::{ExtractedLink, extract_links, resolve_link_target};
 use super::path::{Vault, VaultPath};
 use super::tasks::{ExtractedTask, extract_tasks};
 
+const MAX_INDEXED_VARCHAR_CHARS: usize = 255;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IndexOutcome {
     Indexed {
@@ -61,13 +63,14 @@ pub async fn index_single_note(vault: &Vault, rel_path: &str, force: bool) -> la
     let indexed_at = laravel::now().timestamp();
 
     let parsed = parse_frontmatter(&raw)?;
-    let title = extract_title(&parsed.frontmatter, &parsed.body, &path_str);
-    let folder = vault_path.folder();
+    let raw_title = extract_title(&parsed.frontmatter, &parsed.body, &path_str);
+    let title = truncate_chars(&raw_title, MAX_INDEXED_VARCHAR_CHARS);
+    let folder = truncate_chars(&vault_path.folder(), MAX_INDEXED_VARCHAR_CHARS);
     let frontmatter = frontmatter_to_json(&parsed.frontmatter);
     let tags = serde_json::json!(extract_tags(&parsed.frontmatter, &parsed.body));
     let extracted_links = extract_links(&parsed.body);
     let extracted_tasks = extract_tasks(&raw);
-    let chunk_drafts = chunk_markdown(&title, &raw, DEFAULT_MAX_CHUNK_CHARS);
+    let chunk_drafts = chunk_markdown(&raw_title, &raw, DEFAULT_MAX_CHUNK_CHARS);
 
     let chunk_count = chunk_drafts.len();
     let link_count = extracted_links.len();
@@ -185,11 +188,13 @@ async fn replace_note_chunks(note_id: i64, drafts: &[NoteChunkDraft]) -> laravel
         .await?;
 
     for draft in drafts {
+        let heading = truncate_chars(&draft.heading, MAX_INDEXED_VARCHAR_CHARS);
+        let breadcrumb = truncate_chars(&draft.breadcrumb, MAX_INDEXED_VARCHAR_CHARS);
         create!(NoteChunk {
             note_id,
             position: draft.position,
-            heading: &draft.heading,
-            breadcrumb: &draft.breadcrumb,
+            heading: &heading,
+            breadcrumb: &breadcrumb,
             content: &draft.content,
         })
         .await?;
@@ -214,7 +219,7 @@ async fn replace_note_links(note_id: i64, note_path: &str, extracted_links: &[Ex
                 .and_then(|resolved| path_to_id.get(&resolved).copied());
             row!(NoteLink {
                 source_note_id: note_id,
-                target_path: link.target_path.clone(),
+                target_path: truncate_chars(&link.target_path, MAX_INDEXED_VARCHAR_CHARS),
                 target_note_id,
                 line: link.line,
                 context: link.context.clone(),
@@ -303,4 +308,11 @@ fn parse_task_priority(priority: &str) -> TaskPriority {
         "low" => TaskPriority::Low,
         _ => TaskPriority::Medium,
     }
+}
+
+fn truncate_chars(value: &str, max_chars: usize) -> String {
+    if value.chars().count() <= max_chars {
+        return value.to_string();
+    }
+    value.chars().take(max_chars).collect()
 }

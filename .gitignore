@@ -1,6 +1,8 @@
 *.log
 *.py[cod]
 __pycache__/
+.pytest_cache/
+e2e/__pycache__/
 .DS_Store
 .env
 .env.backup

@@ -252,6 +252,9 @@ pub async fn store(
     if vault_path.file_stem().is_empty() || vault_path.file_name() == ".md" {
         invalid!(path => "The note filename cannot be empty.");
     }
+    if vault_path.as_str().chars().count() > 255 {
+        invalid!(path => "The path must not exceed 255 characters.");
+    }
     if vault_path.as_str() == "04_archive/trash" || vault_path.as_str().starts_with("04_archive/trash/") {
         invalid!(path => "Cannot create notes inside the trash directory.");
     }
@@ -262,7 +265,13 @@ pub async fn store(
     }
 
     let raw_content = input.content.unwrap_or_default();
-    let final_content = apply_optional_title(&raw_content, input.title.as_deref())?;
+    let final_content = match apply_optional_title(&raw_content, input.title.as_deref()) {
+        Ok(content) => content,
+        Err(err) => invalid!(content => format!("Invalid YAML frontmatter: {err}")),
+    };
+    if let Err(err) = parse_frontmatter(&final_content) {
+        invalid!(content => format!("Invalid YAML frontmatter: {err}"));
+    }
 
     if let Err(err) = vault.write_atomic(vault_path.as_str(), &final_content, false) {
         match err {
@@ -406,6 +415,9 @@ pub async fn update(
 ) -> laravel::Result<Redirect> {
     let vault = Vault::new(&vault_config.path)?;
     let content = input.content.unwrap_or_default();
+    if let Err(err) = parse_frontmatter(&content) {
+        invalid!(content => format!("Invalid YAML frontmatter: {err}"));
+    }
 
     vault.write_atomic(&note.path, &content, true)?;
     index_single_note(&vault, &note.path, true).await?;
@@ -440,7 +452,7 @@ fn to_note_detail(note: Note) -> NoteDetail {
     }
 }
 
-fn apply_optional_title(raw_content: &str, title: Option<&str>) -> laravel::Result<String> {
+fn apply_optional_title(raw_content: &str, title: Option<&str>) -> Result<String, VaultError> {
     let Some(clean_title) = title.map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(raw_content.to_string());
     };
@@ -453,5 +465,5 @@ fn apply_optional_title(raw_content: &str, title: Option<&str>) -> laravel::Resu
 
     let mut fm: Mapping = parsed.frontmatter;
     fm.insert(title_key, YamlValue::String(clean_title.to_string()));
-    Ok(serialize_frontmatter(&fm, &parsed.body)?)
+    serialize_frontmatter(&fm, &parsed.body)
 }
