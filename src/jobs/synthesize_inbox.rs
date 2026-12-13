@@ -17,7 +17,7 @@ fn default_trigger() -> String {
 
 #[job(tries = 3)]
 impl SynthesizeInbox {
-    async fn handle(self) -> laravel::Result<()> {
+    pub async fn handle(self) -> laravel::Result<()> {
         let vault_path = laravel::config().section::<VaultConfig>().path.clone();
         let vault = Vault::new(&vault_path)?;
         let trigger = AutomationTrigger::from_str_lossy(&self.trigger);
