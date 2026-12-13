@@ -97,8 +97,7 @@ jobs:
                   printf '%s\n' "${GHCR_TOKEN}" | ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${HOMELAB_USER}@${HOMELAB_HOST}" \
                       "docker login ghcr.io -u '${GHCR_USER}' --password-stdin"
 
-                  ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${HOMELAB_USER}@${HOMELAB_HOST}" \
-                      "APP_DIR='${APP_DIR}' APP_IMAGE='${APP_IMAGE}' RUN_VAULT_INDEX='${RUN_VAULT_INDEX}' bash -s" <<'REMOTE_EOF'
+                  REMOTE_SCRIPT_B64="$(base64 -w0 <<'REMOTE_EOF'
                   set -euo pipefail
 
                   eval cd "${APP_DIR}"
@@ -121,11 +120,11 @@ jobs:
                   docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d postgres
 
                   echo "[4/6] Running database migrations..."
-                  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm app /app/second-brain-app migrate --force
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T app /app/second-brain-app migrate --force </dev/null
 
                   if [ "${RUN_VAULT_INDEX}" = "true" ]; then
                       echo "[4b/6] Re-indexing vault..."
-                      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm app /app/second-brain-app vault:index --force
+                      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T app /app/second-brain-app vault:index --force </dev/null
                   fi
 
                   echo "[5/6] Starting application & workers..."
@@ -149,3 +148,7 @@ jobs:
                   docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=50 app
                   exit 1
                   REMOTE_EOF
+                  )"
+
+                  ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${HOMELAB_USER}@${HOMELAB_HOST}" \
+                      "SCRIPT_PATH=\$(mktemp /tmp/sb-deploy.XXXXXX.sh) && trap 'rm -f \"\$SCRIPT_PATH\"' EXIT && printf '%s' '${REMOTE_SCRIPT_B64}' | base64 -d > \"\$SCRIPT_PATH\" && APP_DIR='${APP_DIR}' APP_IMAGE='${APP_IMAGE}' RUN_VAULT_INDEX='${RUN_VAULT_INDEX}' bash \"\$SCRIPT_PATH\""
