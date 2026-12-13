@@ -13,6 +13,7 @@ x-app: &app
         SERVER_PORT: '8000'
         VAULT_PATH: /vault
         FASTEMBED_CACHE_PATH: /fastembed_cache
+        ORT_DYLIB_PATH: /usr/local/lib/libonnxruntime.so
     volumes:
         - app_storage:/app/storage
         - fastembed_cache:/fastembed_cache
