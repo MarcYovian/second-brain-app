@@ -1,0 +1,151 @@
+name: Deploy
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+        inputs:
+            run_vault_index:
+                description: 'Run vault:index --force after migrate'
+                type: boolean
+                default: false
+
+permissions:
+    contents: read
+    packages: write
+
+concurrency:
+    group: deploy-production
+    cancel-in-progress: false
+
+env:
+    REGISTRY: ghcr.io
+
+jobs:
+    build-and-push:
+        name: Build & Push GHCR (linux/amd64)
+        runs-on: ubuntu-latest
+        outputs:
+            image_ref: ${{ steps.meta.outputs.image_ref }}
+            image_latest: ${{ steps.meta.outputs.image_latest }}
+        steps:
+            - uses: actions/checkout@v4
+
+            - name: Compute image tags
+              id: meta
+              run: |
+                  REPO_LOWER="$(echo "${{ github.repository }}" | tr '[:upper:]' '[:lower:]')"
+                  SHORT_SHA="${GITHUB_SHA::7}"
+                  echo "image_ref=${REGISTRY}/${REPO_LOWER}:sha-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+                  echo "image_latest=${REGISTRY}/${REPO_LOWER}:latest" >> "$GITHUB_OUTPUT"
+
+            - name: Set up Docker Buildx
+              uses: docker/setup-buildx-action@v3
+
+            - name: Log in to GHCR
+              uses: docker/login-action@v3
+              with:
+                  registry: ${{ env.REGISTRY }}
+                  username: ${{ github.actor }}
+                  password: ${{ secrets.GITHUB_TOKEN }}
+
+            - name: Build and push production image
+              uses: docker/build-push-action@v6
+              with:
+                  context: .
+                  file: ./Dockerfile
+                  target: prod
+                  platforms: linux/amd64
+                  push: true
+                  tags: |
+                      ${{ steps.meta.outputs.image_ref }}
+                      ${{ steps.meta.outputs.image_latest }}
+                  cache-from: type=gha
+                  cache-to: type=gha,mode=max
+
+    deploy:
+        name: Deploy to Homelab (Tailscale + SSH)
+        needs: build-and-push
+        runs-on: ubuntu-24.04
+        environment: production
+        steps:
+            - name: Connect to Tailscale
+              uses: tailscale/github-action@v4
+              with:
+                  oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+                  oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+                  tags: tag:ci
+
+            - name: Load SSH deploy key
+              uses: webfactory/ssh-agent@v0.9.0
+              with:
+                  ssh-private-key: ${{ secrets.HOMELAB_SSH_KEY }}
+
+            - name: Deploy stack over SSH
+              env:
+                  HOMELAB_HOST: ${{ secrets.HOMELAB_HOST }}
+                  HOMELAB_USER: ${{ secrets.HOMELAB_USER }}
+                  HOMELAB_APP_DIR: ${{ secrets.HOMELAB_APP_DIR }}
+                  APP_IMAGE: ${{ needs.build-and-push.outputs.image_ref }}
+                  GHCR_USER: ${{ github.actor }}
+                  GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+                  RUN_VAULT_INDEX: ${{ inputs.run_vault_index || false }}
+              run: |
+                  set -euo pipefail
+                  APP_DIR="${HOMELAB_APP_DIR:-~/apps/repos/second-brain-app}"
+
+                  printf '%s\n' "${GHCR_TOKEN}" | ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${HOMELAB_USER}@${HOMELAB_HOST}" \
+                      "docker login ghcr.io -u '${GHCR_USER}' --password-stdin"
+
+                  ssh -o StrictHostKeyChecking=accept-new -o ConnectTimeout=15 "${HOMELAB_USER}@${HOMELAB_HOST}" \
+                      "APP_DIR='${APP_DIR}' APP_IMAGE='${APP_IMAGE}' RUN_VAULT_INDEX='${RUN_VAULT_INDEX}' bash -s" <<'REMOTE_EOF'
+                  set -euo pipefail
+
+                  eval cd "${APP_DIR}"
+
+                  cleanup() {
+                      docker logout ghcr.io >/dev/null 2>&1 || true
+                  }
+                  trap cleanup EXIT
+
+                  echo "[1/6] Syncing main branch (compose & config only)..."
+                  git fetch origin main
+                  git checkout main
+                  git pull --ff-only origin main
+
+                  echo "[2/6] Pulling GHCR image: ${APP_IMAGE}..."
+                  export APP_IMAGE
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml pull app queue scheduler watcher
+
+                  echo "[3/6] Ensuring Postgres is up and healthy..."
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d postgres
+
+                  echo "[4/6] Running database migrations..."
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm app /app/second-brain-app migrate --force
+
+                  if [ "${RUN_VAULT_INDEX}" = "true" ]; then
+                      echo "[4b/6] Re-indexing vault..."
+                      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm app /app/second-brain-app vault:index --force
+                  fi
+
+                  echo "[5/6] Starting application & workers..."
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --remove-orphans app queue scheduler watcher
+
+                  echo "[6/6] Verifying health endpoint..."
+                  APP_PORT="$(awk -F= '/^APP_PORT=/{print $2}' .env 2>/dev/null | tr -d "\"'\r" || true)"
+                  APP_PORT="${APP_PORT:-8098}"
+                  for i in $(seq 1 15); do
+                      if curl -fsS "http://127.0.0.1:${APP_PORT}/up" >/dev/null; then
+                          echo "[OK] Health probe passed on 127.0.0.1:${APP_PORT}/up"
+                          docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+                          docker image prune -f --filter "until=168h" >/dev/null || true
+                          exit 0
+                      fi
+                      sleep 2
+                  done
+
+                  echo "[FAIL] Health probe failed after 30s" >&2
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=50 app
+                  exit 1
+                  REMOTE_EOF

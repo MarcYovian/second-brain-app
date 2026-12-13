@@ -173,3 +173,27 @@ Catatan: file Markdown di vault tetap sumber kebenaran. Jika hanya index pencari
 1. Arahkan kembali Cloudflare Tunnel ke upstream stack lama.
 2. Kembalikan webhook Telegram ke endpoint stack lama (jika sebelumnya sudah dipindahkan).
 3. Jalankan kembali container/service stack lama dan hentikan stack baru sementara (`docker compose -f docker-compose.yml -f docker-compose.prod.yml stop app queue scheduler watcher`) sambil mempertahankan data vault dan dump PostgreSQL untuk investigasi.
+
+---
+
+## 7. Alur CI/CD & Auto-Deploy (`development` -> `main`)
+
+Repositori GitHub `MarcYovian/second-brain-app` menerapkan dua branch terproteksi:
+
+- **`development`**: seluruh perubahan/PR fitur masuk ke sini dulu. Wajib lewat Pull Request dan lolos 5 check CI (`Rust`, `Frontend`, `Python`, `Security`, `E2E`).
+- **`main`**: branch produksi. Hanya menerima Pull Request dari `development` (dijaga oleh job `PR Branch Guard`) dan wajib lolos 6 check CI sebelum merge.
+
+Setiap merge/push ke `main` otomatis menjalankan workflow `.github/workflows/deploy.yml`:
+1. Build image Docker `prod` (`linux/amd64`) lalu push ke GHCR (`ghcr.io/marcyovian/second-brain-app:sha-<7>` dan `:latest`).
+2. Koneksi ke Tailscale homelab lalu deploy via SSH (`docker compose pull`, `migrate --force`, `up -d --no-build`, dan cek `/up`).
+
+### GitHub Environment Secrets (`production`)
+
+Siapkan environment `production` di GitHub repo Settings -> Environments -> `production` dengan 6 secrets berikut:
+
+- `TS_OAUTH_CLIENT_ID` (OAuth client ID Tailscale dengan tag `tag:ci`)
+- `TS_OAUTH_SECRET` (OAuth secret Tailscale)
+- `HOMELAB_HOST` (hostname atau IP Tailscale homeserver)
+- `HOMELAB_USER` (username SSH di homeserver)
+- `HOMELAB_SSH_KEY` (private key SSH untuk login ke homeserver)
+- `HOMELAB_APP_DIR` (path absolut repo `second-brain-app` di homeserver, misal `/opt/second-brain/second-brain-app`)

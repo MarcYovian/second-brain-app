@@ -1,6 +1,6 @@
 # One image, several processes (same pattern as crypto-rust).
 x-app: &app
-    image: second-brain-app:prod
+    image: ${APP_IMAGE:-second-brain-app:prod}
     build:
         context: .
         target: prod
