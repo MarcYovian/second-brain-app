@@ -7,7 +7,7 @@ use serde_json::json;
 
 use crate::actions::daily_harvest::{self, HarvestInput, HarvestItem};
 use crate::config::VaultConfig;
-use crate::vault::Vault;
+use crate::vault::VaultContext;
 
 #[laravel::input]
 #[validate(anyone)]
@@ -52,8 +52,8 @@ pub async fn store(
             .collect(),
     };
 
-    let vault = Vault::new(&vault_config.path)?;
-    let result = daily_harvest::run(&vault, harvest_input).await?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    let result = daily_harvest::run(&ctx, harvest_input).await?;
 
     Ok((StatusCode::CREATED, Json(json!({ "data": result }))))
 }

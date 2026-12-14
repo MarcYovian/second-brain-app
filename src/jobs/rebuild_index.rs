@@ -1,7 +1,7 @@
 use laravel::queue::{Queueable, job};
 
 use crate::config::VaultConfig;
-use crate::vault::{Vault, index_full_vault};
+use crate::vault::{VaultContext, index_full_vault};
 
 #[derive(Queueable)]
 pub struct RebuildIndex {
@@ -12,9 +12,9 @@ pub struct RebuildIndex {
 #[job(tries = 3)]
 impl RebuildIndex {
     async fn handle(self) -> laravel::Result<()> {
-        let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-        let vault = Vault::new(&vault_path)?;
-        index_full_vault(&vault, self.force).await?;
+        let vault_config = laravel::config().section::<VaultConfig>().clone();
+        let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+        index_full_vault(&ctx, self.force).await?;
         Ok(())
     }
 }

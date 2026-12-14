@@ -1,26 +1,28 @@
-use laravel::model::{create, update};
+use laravel::model::update;
 use laravel::str::Str;
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::models::{AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, Note, record_run};
+use crate::models::{AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, Note};
 use crate::vault::{
-    Vault, VaultPath, extract_tags, extract_title, index_single_note, parse_frontmatter, serialize_frontmatter,
+    Vault, VaultContext, VaultPath, extract_tags, extract_title, index_single_note, parse_frontmatter, scope,
+    serialize_frontmatter,
 };
 
 const MAX_SLUG_CHARS: usize = 80;
 const MAX_UNIQUE_ATTEMPTS: usize = 1000;
 
 /// Synthesize pending notes in `00_raw/inbox/` into normalized wiki notes in `02_wiki/`.
-pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
-    record_run("inbox:synthesize", trigger, || async {
+pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
+    scope::record_vault_run(ctx, "inbox:synthesize", trigger, || async {
+        let vault = ctx.fs();
         // Ensure any raw inbox files on disk are indexed before scanning `notes`.
         for vp in vault.list_files(true, Some("md"))? {
             if vp.as_str().starts_with("00_raw/inbox/") {
-                index_single_note(vault, vp.as_str(), false).await?;
+                index_single_note(ctx, vp.as_str(), false).await?;
             }
         }
 
-        let inbox_notes = Note::query()
+        let inbox_notes = scope::notes(ctx)
             .filter(Note::path.starts_with("00_raw/inbox/"))
             .order_by(Note::path.asc())
             .get()
@@ -34,19 +36,13 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
                 continue;
             }
 
-            let item = match InboxItem::query()
+            let item = match scope::inbox_items(ctx)
                 .filter(InboxItem::note_id.eq(note.id))
                 .first()
                 .await?
             {
                 Some(existing) => existing,
-                None => {
-                    create!(InboxItem {
-                        note_id: note.id,
-                        status: InboxItemStatus::Pending,
-                    })
-                    .await?
-                }
+                None => scope::create_pending_inbox_item(ctx, note.id).await?,
             };
 
             if item.status != InboxItemStatus::Pending {
@@ -95,7 +91,7 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
             })
             .await?;
 
-            index_single_note(vault, &target_path, false).await?;
+            index_single_note(ctx, &target_path, false).await?;
 
             synthesized.push((note.path, target_path));
         }

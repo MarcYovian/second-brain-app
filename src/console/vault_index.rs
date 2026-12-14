@@ -1,7 +1,7 @@
 use laravel::console::{Console, command};
 
 use crate::config::VaultConfig;
-use crate::vault::{Vault, index_full_vault};
+use crate::vault::{VaultContext, index_full_vault};
 
 /// Rebuild or incrementally synchronize the vault markdown index in PostgreSQL.
 #[command("vault:index")]
@@ -11,10 +11,10 @@ pub async fn vault_index(
     force: bool,
     console: &mut Console,
 ) -> laravel::Result<()> {
-    let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&vault_path)?;
+    let vault_config = laravel::config().section::<VaultConfig>().clone();
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
 
-    let summary = index_full_vault(&vault, force).await?;
+    let summary = index_full_vault(&ctx, force).await?;
 
     console.line(format!(
         "Indexed: {}, Skipped: {}, Removed: {}, Chunks: {}, Links: {}, Tasks: {}",

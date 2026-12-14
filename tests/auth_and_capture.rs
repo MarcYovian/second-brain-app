@@ -23,26 +23,32 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn telegram_configured_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_WEBHOOK_SECRET", "super-secret-telegram-hook")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "123456789")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[laravel::test]
@@ -307,16 +313,17 @@ async fn telegram_webhook_verifies_secret_allowed_chat_and_captures(app: Applica
 #[laravel::test(app = isolated_vault_app)]
 async fn capture_actions_write_atomic_notes_directly(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
     let _queue = queue::fake();
 
-    let text_res = capture_text(&vault, "Direct Note", "Body text", &["alpha".into()]).await?;
+    let text_res = capture_text(&ctx, "Direct Note", "Body text", &["alpha".into()]).await?;
     assert!(vault.read_file(&text_res.path)?.contains("Body text"));
 
-    let clip_res = capture_web_clip(&vault, "https://rust-lang.org", None, "Clipped content", &[]).await?;
+    let clip_res = capture_web_clip(&ctx, "https://rust-lang.org", None, "Clipped content", &[]).await?;
     assert!(clip_res.path.starts_with("00_raw/web/"));
     assert_eq!(clip_res.title, "rust-lang.org");
 
-    let tg_res = capture_telegram(&vault, "Voice memo transcript", Some("botuser"), Some(77)).await?;
+    let tg_res = capture_telegram(&ctx, "Voice memo transcript", Some("botuser"), Some(77)).await?;
     assert!(tg_res.path.ends_with("-telegram-77.md"));
     assert_eq!(tg_res.tags, vec!["telegram", "inbox"]);
 

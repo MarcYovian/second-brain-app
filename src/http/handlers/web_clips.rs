@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::actions::capture_web_clip;
 use crate::config::VaultConfig;
-use crate::vault::Vault;
+use crate::vault::VaultContext;
 
 #[laravel::input]
 #[validate(anyone)]
@@ -23,8 +23,8 @@ pub async fn store(
     vault_config: Section<VaultConfig>,
     Valid(input): Valid<WebClipInput>,
 ) -> laravel::Result<(StatusCode, Json<serde_json::Value>)> {
-    let vault = Vault::new(&vault_config.path)?;
-    let result = capture_web_clip(&vault, &input.url, input.title.as_deref(), &input.content, &input.tags).await?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    let result = capture_web_clip(&ctx, &input.url, input.title.as_deref(), &input.content, &input.tags).await?;
 
     Ok((StatusCode::CREATED, Json(json!({ "data": result }))))
 }

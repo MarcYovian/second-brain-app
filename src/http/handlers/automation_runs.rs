@@ -8,7 +8,7 @@ use serde::Serialize;
 use crate::actions::{daily_reminder, inbox_synthesis, vault_lint, vault_sync, weekly_review};
 use crate::config::VaultConfig;
 use crate::models::{AutomationRun, AutomationStatus, AutomationTrigger, InboxItem, InboxItemStatus};
-use crate::vault::Vault;
+use crate::vault::{VaultContext, scope};
 
 const RUNNABLE_AUTOMATIONS: [&str; 5] = [
     "vault:lint",
@@ -101,8 +101,13 @@ struct AutomationSummary {
     last_run_at: Option<Timestamp>,
 }
 
-pub async fn index() -> laravel::Result<Page> {
-    let run_rows = AutomationRun::query()
+pub async fn index(vault_config: Section<VaultConfig>) -> laravel::Result<Page> {
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    index_for_vault(&ctx).await
+}
+
+pub(crate) async fn index_for_vault(ctx: &VaultContext) -> laravel::Result<Page> {
+    let run_rows = scope::automation_runs(ctx)
         .order_by(AutomationRun::started_at.desc())
         .order_by(AutomationRun::id.desc())
         .limit(50)
@@ -114,7 +119,7 @@ pub async fn index() -> laravel::Result<Page> {
         let latest = match run_rows.iter().find(|row| row.name == spec.name) {
             Some(found) => Some(found.clone()),
             None => {
-                AutomationRun::query()
+                scope::automation_runs(ctx)
                     .filter(AutomationRun::name.eq(spec.name))
                     .order_by(AutomationRun::started_at.desc())
                     .order_by(AutomationRun::id.desc())
@@ -148,15 +153,15 @@ pub async fn index() -> laravel::Result<Page> {
         })
         .collect();
 
-    let pending = InboxItem::query()
+    let pending = scope::inbox_items(ctx)
         .filter(InboxItem::status.eq(InboxItemStatus::Pending))
         .count()
         .await?;
-    let synthesized = InboxItem::query()
+    let synthesized = scope::inbox_items(ctx)
         .filter(InboxItem::status.eq(InboxItemStatus::Synthesized))
         .count()
         .await?;
-    let skipped = InboxItem::query()
+    let skipped = scope::inbox_items(ctx)
         .filter(InboxItem::status.eq(InboxItemStatus::Skipped))
         .count()
         .await?;
@@ -186,21 +191,13 @@ pub async fn store(
         invalid!(name => format!("Unsupported automation `{name}`."));
     }
 
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     let outcome = match name {
-        "vault:lint" => {
-            let vault = Vault::new(&vault_config.path)?;
-            vault_lint::run(&vault, AutomationTrigger::Manual).await
-        }
-        "inbox:synthesize" => {
-            let vault = Vault::new(&vault_config.path)?;
-            inbox_synthesis::run(&vault, AutomationTrigger::Manual).await
-        }
-        "review:weekly" => {
-            let vault = Vault::new(&vault_config.path)?;
-            weekly_review::run(&vault, AutomationTrigger::Manual).await
-        }
-        "reminder:send" => daily_reminder::run(AutomationTrigger::Manual).await,
-        "vault:sync" => vault_sync::run_from_config(&vault_config, AutomationTrigger::Manual).await,
+        "vault:lint" => vault_lint::run(&ctx, AutomationTrigger::Manual).await,
+        "inbox:synthesize" => inbox_synthesis::run(&ctx, AutomationTrigger::Manual).await,
+        "review:weekly" => weekly_review::run(&ctx, AutomationTrigger::Manual).await,
+        "reminder:send" => daily_reminder::run(&ctx, AutomationTrigger::Manual).await,
+        "vault:sync" => vault_sync::run(&ctx, AutomationTrigger::Manual).await,
         _ => invalid!(name => format!("Unsupported automation `{name}`.")),
     };
 

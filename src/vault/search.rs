@@ -9,6 +9,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::models::{Note, NoteChunk};
 
+use super::context::VaultContext;
+use super::scope;
+
 pub const DEFAULT_MIN_SIMILARITY: f64 = 0.20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,8 +67,9 @@ pub struct ComplexFilter {
     pub or: Vec<ComplexFilter>,
 }
 
-/// Run text, semantic, or weighted hybrid search over indexed `note_chunks`.
+/// Run text, semantic, or weighted hybrid search over indexed `note_chunks` in `ctx`'s vault.
 pub async fn hybrid_search(
+    ctx: &VaultContext,
     query: &str,
     limit: usize,
     alpha: f64,
@@ -81,11 +85,11 @@ pub async fn hybrid_search(
     let sim = min_similarity.unwrap_or(DEFAULT_MIN_SIMILARITY);
 
     let search: SearchQuery<NoteChunk> = if alpha <= 0.0 {
-        NoteChunk::search(trimmed)
+        scope::search_chunks(ctx, trimmed)
     } else if alpha >= 1.0 {
-        NoteChunk::search(trimmed).semantic().min_similarity(sim)
+        scope::search_chunks(ctx, trimmed).semantic().min_similarity(sim)
     } else {
-        NoteChunk::search(trimmed)
+        scope::search_chunks(ctx, trimmed)
             .hybrid()
             .weights(1.0 - alpha, alpha)
             .min_similarity(sim)
@@ -95,21 +99,24 @@ pub async fn hybrid_search(
     Ok(chunks.into_iter().map(chunk_to_hit).collect())
 }
 
-/// Run case-insensitive substring search over chunks and note metadata.
-pub async fn simple_search(query: &str, max_results: usize) -> laravel::Result<Vec<SearchHit>> {
+/// Run case-insensitive substring search over chunks and note metadata in `ctx`'s vault.
+pub async fn simple_search(ctx: &VaultContext, query: &str, max_results: usize) -> laravel::Result<Vec<SearchHit>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
     let limit = max_results.clamp(1, 100) as u64;
-    let chunks = NoteChunk::query()
+    let vault_id = ctx.id();
+    let chunks = scope::chunks(ctx)
         .with(NoteChunk::note)
         .filter(
             NoteChunk::content.contains(trimmed)
                 | NoteChunk::heading.contains(trimmed)
                 | NoteChunk::breadcrumb.contains(trimmed)
-                | NoteChunk::note.exists_where(Note::title.contains(trimmed) | Note::path.contains(trimmed)),
+                | NoteChunk::note.exists_where(
+                    Note::vault_id.eq(vault_id) & (Note::title.contains(trimmed) | Note::path.contains(trimmed)),
+                ),
         )
         .order_by(NoteChunk::note_id.asc())
         .order_by(NoteChunk::position.asc())
@@ -120,26 +127,30 @@ pub async fn simple_search(query: &str, max_results: usize) -> laravel::Result<V
     Ok(chunks.into_iter().map(chunk_to_hit).collect())
 }
 
-/// Find notes matching a normalized tag, optionally including nested `tag/...` children.
-pub async fn search_by_tag(tag: &str, include_nested: bool) -> laravel::Result<Vec<Note>> {
+/// Find notes matching a normalized tag, optionally including nested `tag/...` children, in `ctx`'s vault.
+pub async fn search_by_tag(ctx: &VaultContext, tag: &str, include_nested: bool) -> laravel::Result<Vec<Note>> {
     let normalized = tag.trim().trim_start_matches('#').trim();
     if normalized.is_empty() {
         return Ok(Vec::new());
     }
 
-    Note::query()
+    scope::notes(ctx)
         .filter(tag_condition(normalized, include_nested))
         .order_by(Note::modified_at.desc())
         .get()
         .await
 }
 
-/// Find notes matching a structured `ComplexFilter` expression.
-pub async fn complex_search(filter: &ComplexFilter, max_results: usize) -> laravel::Result<Vec<Note>> {
+/// Find notes matching a structured `ComplexFilter` expression in `ctx`'s vault.
+pub async fn complex_search(
+    ctx: &VaultContext,
+    filter: &ComplexFilter,
+    max_results: usize,
+) -> laravel::Result<Vec<Note>> {
     let limit = max_results.clamp(1, 100) as u64;
     let condition = build_complex_condition(filter)?;
 
-    Note::query()
+    scope::notes(ctx)
         .when_some(condition, |query, cond| query.filter(cond))
         .order_by(Note::modified_at.desc())
         .limit(limit)
@@ -199,7 +210,7 @@ fn build_complex_condition(filter: &ComplexFilter) -> laravel::Result<Option<Con
         Regex::new(pattern).map_err(|err| laravel::Error::msg(format!("invalid regex `{pattern}`: {err}")))?;
         clauses.push(
             db::raw!(
-                "(\"notes\".\"title\" ~ {pattern} OR EXISTS (SELECT 1 FROM note_chunks AS nc WHERE nc.note_id = \"notes\".\"id\" AND nc.content ~ {pattern}))"
+                "(\"notes\".\"title\" ~ {pattern} OR EXISTS (SELECT 1 FROM note_chunks AS nc WHERE nc.vault_id = \"notes\".\"vault_id\" AND nc.note_id = \"notes\".\"id\" AND nc.content ~ {pattern}))"
             )
             .into(),
         );

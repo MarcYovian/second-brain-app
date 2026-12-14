@@ -3,7 +3,7 @@ use laravel::queue::{Queueable, job};
 use crate::actions::inbox_synthesis;
 use crate::config::VaultConfig;
 use crate::models::AutomationTrigger;
-use crate::vault::Vault;
+use crate::vault::VaultContext;
 
 #[derive(Queueable)]
 pub struct SynthesizeInbox {
@@ -18,10 +18,10 @@ fn default_trigger() -> String {
 #[job(tries = 3)]
 impl SynthesizeInbox {
     pub async fn handle(self) -> laravel::Result<()> {
-        let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-        let vault = Vault::new(&vault_path)?;
+        let vault_config = laravel::config().section::<VaultConfig>().clone();
+        let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
         let trigger = AutomationTrigger::from_str_lossy(&self.trigger);
-        inbox_synthesis::run(&vault, trigger).await?;
+        inbox_synthesis::run(&ctx, trigger).await?;
         Ok(())
     }
 }

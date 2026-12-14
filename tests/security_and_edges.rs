@@ -22,26 +22,32 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn telegram_configured_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_WEBHOOK_SECRET", "super-secret-telegram-hook")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "123456789")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 async fn create_token_with_expiry(
@@ -600,7 +606,8 @@ async fn telegram_webhook_rejects_missing_wrong_prefix_secrets_and_disallowed_ch
 async fn web_notes_rejects_traversal_hidden_git_empty_and_duplicate_paths(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
     vault.write_atomic("02_wiki/existing.md", "# Existing\nSafe note.\n", true)?;
-    index_full_vault(&vault, true).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
 
     let user = User::factory().create().await?;
 

@@ -4,9 +4,8 @@ use laravel::http::client;
 use serde_json::json;
 
 use crate::config::TelegramConfig;
-use crate::models::{
-    AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, Note, NoteTask, TaskPriority, TaskStatus, record_run,
-};
+use crate::models::{AutomationRun, AutomationTrigger, InboxItemStatus, Note, NoteTask, TaskPriority, TaskStatus};
+use crate::vault::{VaultContext, scope};
 
 /// Send a plain/markdown message to the configured Telegram chat.
 ///
@@ -34,12 +33,12 @@ pub async fn send_telegram_message(text: &str) -> laravel::Result<bool> {
     Ok(true)
 }
 
-/// Build and send the daily briefing via Telegram, recording an automation run.
-pub async fn run(trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
-    record_run("reminder:send", trigger, || async {
+/// Build and send the daily briefing via Telegram for `ctx`'s vault, recording an automation run.
+pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
+    scope::record_vault_run(ctx, "reminder:send", trigger, || async {
         let today = laravel::now().date();
 
-        let due_tasks = NoteTask::query()
+        let due_tasks = scope::tasks(ctx)
             .with(NoteTask::note)
             .filter(NoteTask::status.ne(TaskStatus::Done) & !NoteTask::due_on.is_null() & NoteTask::due_on.le(today))
             .order_by(NoteTask::due_on.asc())
@@ -47,7 +46,7 @@ pub async fn run(trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
             .get()
             .await?;
 
-        let high_priority_tasks = NoteTask::query()
+        let high_priority_tasks = scope::tasks(ctx)
             .with(NoteTask::note)
             .filter(NoteTask::status.ne(TaskStatus::Done) & NoteTask::priority.eq(TaskPriority::High))
             .order_by(NoteTask::due_on.asc())
@@ -56,7 +55,7 @@ pub async fn run(trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
             .get()
             .await?;
 
-        let pending_inbox_count = count_pending_inbox_notes().await?;
+        let pending_inbox_count = count_pending_inbox_notes(ctx).await?;
 
         let mut lines = vec![
             format!("Second Brain Daily Briefing ({today})"),
@@ -109,12 +108,12 @@ pub async fn run(trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
     .await
 }
 
-async fn count_pending_inbox_notes() -> laravel::Result<usize> {
-    let inbox_notes = Note::query()
+async fn count_pending_inbox_notes(ctx: &VaultContext) -> laravel::Result<usize> {
+    let inbox_notes = scope::notes(ctx)
         .filter(Note::path.starts_with("00_raw/inbox/"))
         .get()
         .await?;
-    let inbox_items = InboxItem::query().get().await?;
+    let inbox_items = scope::inbox_items(ctx).get().await?;
 
     let mut non_pending_note_ids = HashSet::new();
     let mut pending_note_ids = HashSet::new();

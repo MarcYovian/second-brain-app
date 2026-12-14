@@ -3,7 +3,7 @@ use serde_json::{Value, json};
 
 use crate::mcp::protocol::{CallToolResult, RpcError, ensure_object_args, require_str};
 use crate::models::{Note, NoteLink};
-use crate::vault::VaultPath;
+use crate::vault::{VaultPath, scope};
 
 use super::{ToolContext, ToolEntry, boxed};
 
@@ -67,13 +67,17 @@ async fn get_backlinks(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
         Err(err_result) => return Ok(err_result),
     };
 
-    let note = match Note::query().filter(Note::path.eq(vp.as_str())).first().await {
+    let note = match scope::notes(&ctx.vault)
+        .filter(Note::path.eq(vp.as_str()))
+        .first()
+        .await
+    {
         Ok(Some(note)) => note,
         Ok(None) => return check_disk_fallback(&ctx, &vp, Vec::<BacklinkItem>::new()),
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
-    let links = match NoteLink::query()
+    let links = match scope::links(&ctx.vault)
         .with(NoteLink::source_note)
         .filter(NoteLink::target_note_id.eq(Some(note.id)))
         .order_by(NoteLink::id.asc())
@@ -107,13 +111,17 @@ async fn get_outlinks(ctx: ToolContext, args: Value) -> Result<CallToolResult, R
         Err(err_result) => return Ok(err_result),
     };
 
-    let note = match Note::query().filter(Note::path.eq(vp.as_str())).first().await {
+    let note = match scope::notes(&ctx.vault)
+        .filter(Note::path.eq(vp.as_str()))
+        .first()
+        .await
+    {
         Ok(Some(note)) => note,
         Ok(None) => return check_disk_fallback(&ctx, &vp, Vec::<OutlinkItem>::new()),
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
-    let links = match NoteLink::query()
+    let links = match scope::links(&ctx.vault)
         .with(NoteLink::target_note)
         .filter(NoteLink::source_note_id.eq(note.id))
         .order_by(NoteLink::line.asc())

@@ -25,28 +25,34 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
         .with_env("APP_URL", "https://brain.example.com")
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("OAUTH_ALLOW_DCR", "false")
         .create()
 }
 
 fn dcr_enabled_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
         .with_env("APP_URL", "https://brain.example.com")
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("OAUTH_ALLOW_DCR", "true")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 fn pkce_challenge(verifier: &str) -> String {
@@ -71,7 +77,8 @@ async fn seed_note(vault: &Vault) -> laravel::Result<()> {
         "---\ntitle: MCP OAuth Verification\ntags:\n  - security\n---\n\nOAuth 2.1 works with Second Brain.\n",
         true,
     )?;
-    index_full_vault(vault, true).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
     Ok(())
 }
 

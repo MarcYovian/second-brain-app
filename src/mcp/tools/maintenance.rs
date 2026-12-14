@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 
 use crate::jobs::RebuildIndex;
 use crate::mcp::protocol::{CallToolResult, RpcError, ensure_object_args, optional_bool};
-use crate::vault::{GitIdentity, git_sync, index_full_vault};
+use crate::vault::{git_sync, index_full_vault};
 
 use super::{ToolContext, ToolEntry, boxed};
 
@@ -41,19 +41,7 @@ pub fn tools() -> Vec<ToolEntry> {
 async fn tool_git_sync(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let _ = ensure_object_args(args)?;
 
-    let vault = match ctx.open_vault() {
-        Ok(v) => v,
-        Err(err) => return Ok(CallToolResult::error(err.to_string())),
-    };
-
-    let identity = GitIdentity {
-        author_name: ctx.vault_config.git_author_name.clone(),
-        author_email: ctx.vault_config.git_author_email.clone(),
-        committer_name: ctx.vault_config.git_committer_name.clone(),
-        committer_email: ctx.vault_config.git_committer_email.clone(),
-    };
-
-    match git_sync(&vault, &identity).await {
+    match git_sync(ctx.vault.fs(), ctx.vault.git_identity()).await {
         Ok(result) => Ok(CallToolResult::from_serializable(&result)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
@@ -76,12 +64,7 @@ async fn tool_rebuild_search_index(ctx: ToolContext, args: Value) -> Result<Call
         })));
     }
 
-    let vault = match ctx.open_vault() {
-        Ok(v) => v,
-        Err(err) => return Ok(CallToolResult::error(err.to_string())),
-    };
-
-    match index_full_vault(&vault, force).await {
+    match index_full_vault(&ctx.vault, force).await {
         Ok(summary) => Ok(CallToolResult::from_json(json!({
             "queued": false,
             "force": force,

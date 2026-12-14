@@ -24,6 +24,7 @@ pub enum TaskPriority {
 #[model]
 pub struct NoteTask {
     pub id: i64,
+    pub vault_id: i64,
     pub note_id: i64,
     pub line: i32,
     pub text: String,

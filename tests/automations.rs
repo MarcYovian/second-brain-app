@@ -6,8 +6,8 @@ use app::actions::{
 };
 use app::config::VaultConfig;
 use app::jobs::{GenerateWeeklyReview, SynthesizeInbox};
-use app::models::{AutomationRun, AutomationStatus, AutomationTrigger, InboxItem, InboxItemStatus, Note};
-use app::vault::{GitIdentity, PeriodType, Vault, index_full_vault, index_single_note, periodic_note_path};
+use app::models::{AutomationRun, AutomationStatus, AutomationTrigger, InboxItem, InboxItemStatus, Note, VaultRecord};
+use app::vault::{PeriodType, Vault, index_full_vault, index_single_note, periodic_note_path};
 use laravel::http::{Method, client};
 use laravel::model::{create, update};
 use laravel::testing::prelude::*;
@@ -25,9 +25,12 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_BOT_TOKEN", "")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "")
         .create()
@@ -35,27 +38,21 @@ fn isolated_vault_app() -> Application {
 
 fn telegram_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_BOT_TOKEN", "test-bot-token")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "99887766")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
-}
-
-fn test_git_identity() -> GitIdentity {
-    GitIdentity {
-        author_name: "Test Bot".to_string(),
-        author_email: "test@local".to_string(),
-        committer_name: "Test Bot".to_string(),
-        committer_email: "test@local".to_string(),
-    }
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 fn run_git(dir: &Path, args: &[&str]) -> String {
@@ -161,7 +158,8 @@ async fn vault_lint_detects_all_five_issue_categories_and_records_run(app: Appli
         true,
     )?;
 
-    index_full_vault(&vault, false).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, false).await?;
 
     let old_ts = laravel::now().minus(20.days()).timestamp();
     let mut project_note = Note::query()
@@ -214,6 +212,7 @@ async fn vault_lint_detects_all_five_issue_categories_and_records_run(app: Appli
 #[laravel::test(app = isolated_vault_app)]
 async fn inbox_synthesis_creates_wiki_notes_and_is_idempotent(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "00_raw/inbox/2026-12-13-rust-ownership.md",
@@ -227,19 +226,20 @@ async fn inbox_synthesis_creates_wiki_notes_and_is_idempotent(_app: Application)
     )?;
 
     // Pre-mark second note as Skipped in inbox_items
-    index_single_note(&vault, "00_raw/inbox/2026-12-13-skip-me.md", false).await?;
+    index_single_note(&ctx, "00_raw/inbox/2026-12-13-skip-me.md", false).await?;
     let skip_note = Note::query()
         .filter(Note::path.eq("00_raw/inbox/2026-12-13-skip-me.md"))
         .first()
         .await?
         .expect("skip note indexed");
     create!(InboxItem {
+        vault_id: ctx.id(),
         note_id: skip_note.id,
         status: InboxItemStatus::Skipped,
     })
     .await?;
 
-    let first_run = inbox_synthesis::run(&vault, AutomationTrigger::Schedule).await?;
+    let first_run = inbox_synthesis::run(&ctx, AutomationTrigger::Schedule).await?;
     assert_eq!(first_run.status, AutomationStatus::Succeeded);
     assert_eq!(first_run.trigger, AutomationTrigger::Schedule);
     assert!(first_run.summary.contains("1 synthesized, 1 skipped"));
@@ -299,6 +299,7 @@ async fn inbox_synthesis_creates_wiki_notes_and_is_idempotent(_app: Application)
 #[laravel::test(app = isolated_vault_app)]
 async fn weekly_review_writes_and_updates_weekly_periodic_note(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
     let yesterday = laravel::now().minus(1.days()).date();
 
     vault.write_atomic(
@@ -308,9 +309,9 @@ async fn weekly_review_writes_and_updates_weekly_periodic_note(_app: Application
         ),
         true,
     )?;
-    index_full_vault(&vault, false).await?;
+    index_full_vault(&ctx, false).await?;
 
-    let run = weekly_review::run(&vault, AutomationTrigger::Schedule).await?;
+    let run = weekly_review::run(&ctx, AutomationTrigger::Schedule).await?;
     assert_eq!(run.status, AutomationStatus::Succeeded);
 
     let weekly_path = periodic_note_path(PeriodType::Weekly, laravel::now().date());
@@ -327,7 +328,7 @@ async fn weekly_review_writes_and_updates_weekly_periodic_note(_app: Application
     let with_user_notes = format!("{weekly_content}\n## Personal Reflections\n\nKeep shipping.\n");
     vault.write_atomic(weekly_path.as_str(), &with_user_notes, true)?;
 
-    let second_run = weekly_review::run(&vault, AutomationTrigger::Manual).await?;
+    let second_run = weekly_review::run(&ctx, AutomationTrigger::Manual).await?;
     assert_eq!(second_run.status, AutomationStatus::Succeeded);
     let updated_weekly = vault.read_file(weekly_path.as_str())?;
     assert!(updated_weekly.contains("## Personal Reflections"));
@@ -344,10 +345,12 @@ async fn weekly_review_writes_and_updates_weekly_periodic_note(_app: Application
 
 #[laravel::test(app = isolated_vault_app)]
 async fn daily_reminder_skips_cleanly_when_telegram_creds_missing(_app: Application) -> laravel::Result<()> {
+    let (_vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
     let sent = daily_reminder::send_telegram_message("Hello").await?;
     assert!(!sent);
 
-    let run = daily_reminder::run(AutomationTrigger::Schedule).await?;
+    let run = daily_reminder::run(&ctx, AutomationTrigger::Schedule).await?;
     assert_eq!(run.name, "reminder:send");
     assert_eq!(run.status, AutomationStatus::Succeeded);
     assert!(run.summary.contains("Skipped"));
@@ -370,7 +373,8 @@ async fn daily_reminder_sends_telegram_briefing_with_fake_http(app: Application)
         "---\ntitle: New Idea\ntags:\n  - inbox\n---\nCapture something.\n",
         true,
     )?;
-    index_full_vault(&vault, false).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, false).await?;
 
     let http = client::fake()
         .with(
@@ -400,6 +404,7 @@ async fn daily_reminder_sends_telegram_briefing_with_fake_http(app: Application)
 #[laravel::test(app = isolated_vault_app)]
 async fn daily_harvest_merges_and_deduplicates_idempotently(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     let payload: HarvestInput = serde_json::from_value(json!({
         "date": "2026-12-10",
@@ -410,7 +415,7 @@ async fn daily_harvest_merges_and_deduplicates_idempotently(_app: Application) -
         ]
     }))?;
 
-    let first = daily_harvest::run(&vault, payload.clone()).await?;
+    let first = daily_harvest::run(&ctx, payload.clone()).await?;
     assert_eq!(first.path, "03_daily/2026-12-10.md");
     assert_eq!(first.added_count, 2);
     assert_eq!(first.skipped_duplicates, 1);
@@ -430,7 +435,7 @@ async fn daily_harvest_merges_and_deduplicates_idempotently(_app: Application) -
         ],
     };
 
-    let second = daily_harvest::run(&vault, second_input).await?;
+    let second = daily_harvest::run(&ctx, second_input).await?;
     assert_eq!(second.added_count, 1);
     assert_eq!(second.skipped_duplicates, 2);
     assert_eq!(second.total_items, 3);
@@ -449,7 +454,7 @@ async fn daily_harvest_merges_and_deduplicates_idempotently(_app: Application) -
 
     // Invalid date must fail cleanly
     let bad = daily_harvest::run(
-        &vault,
+        &ctx,
         HarvestInput {
             date: Some("../etc/passwd".to_string()),
             items: vec![],
@@ -463,15 +468,15 @@ async fn daily_harvest_merges_and_deduplicates_idempotently(_app: Application) -
 
 #[laravel::test(app = telegram_vault_app)]
 async fn vault_sync_records_success_and_alerts_telegram_on_git_failure(_app: Application) -> laravel::Result<()> {
-    let (vault, _guard) = test_vault();
-    let identity = test_git_identity();
+    let (_vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     // 1. Failure on non-git vault records Failed run and sends Telegram alert
     let http = client::fake()
         .with("api.telegram.org/*", json!({ "ok": true }))
         .prevent_stray_requests();
 
-    let failed = vault_sync::run(&vault, &identity, AutomationTrigger::Schedule).await;
+    let failed = vault_sync::run(&ctx, AutomationTrigger::Schedule).await;
     assert!(failed.is_err());
 
     let failed_run = AutomationRun::query()
@@ -488,17 +493,38 @@ async fn vault_sync_records_success_and_alerts_telegram_on_git_failure(_app: App
     let remote_dir = TempDir::new().expect("create bare remote");
     run_git(remote_dir.path(), &["init", "--bare"]);
 
-    let local_dir = TempDir::new().expect("create local clone");
-    run_git(local_dir.path(), &["clone", remote_dir.path().to_str().unwrap(), "."]);
-    std::fs::write(local_dir.path().join("README.md"), "# Vault\n")?;
-    run_git(local_dir.path(), &["add", "."]);
-    run_git(local_dir.path(), &["commit", "-m", "initial"]);
-    run_git(local_dir.path(), &["push", "-u", "origin", "HEAD"]);
+    let vaults_root = laravel::config().section::<VaultConfig>().vaults_root.clone();
+    let local_dir = vaults_root.join("git-vault");
+    std::fs::create_dir_all(&local_dir)?;
+    run_git(&local_dir, &["clone", remote_dir.path().to_str().unwrap(), "."]);
+    std::fs::write(local_dir.join("README.md"), "# Vault\n")?;
+    run_git(&local_dir, &["add", "."]);
+    run_git(&local_dir, &["commit", "-m", "initial"]);
+    run_git(&local_dir, &["push", "-u", "origin", "HEAD"]);
 
-    let git_vault = Vault::new(local_dir.path())?;
-    git_vault.write_atomic("02_wiki/sync-test.md", "# Sync Test\n", true)?;
+    let default_rec = VaultRecord::find_by_slug("personal").await?.expect("default vault");
+    let git_record = create!(VaultRecord {
+        user_id: default_rec.user_id,
+        slug: "git-vault",
+        name: "Git Vault",
+        root_path: "git-vault",
+        kind: "personal",
+        is_default: false,
+        notify_telegram: false,
+        settings: json!({
+            "git_author_name": "Test Bot",
+            "git_author_email": "test@local",
+            "git_committer_name": "Test Bot",
+            "git_committer_email": "test@local",
+        }),
+    })
+    .await?;
+    let git_ctx = app::testing::vault_context_for(&git_record)?;
+    git_ctx
+        .fs()
+        .write_atomic("02_wiki/sync-test.md", "# Sync Test\n", true)?;
 
-    let ok_run = vault_sync::run(&git_vault, &identity, AutomationTrigger::Manual).await?;
+    let ok_run = vault_sync::run(&git_ctx, AutomationTrigger::Manual).await?;
     assert_eq!(ok_run.status, AutomationStatus::Succeeded);
     assert_eq!(ok_run.trigger, AutomationTrigger::Manual);
     assert!(ok_run.summary.contains("committed local changes and pushed to remote"));
@@ -512,6 +538,7 @@ async fn vault_sync_records_success_and_alerts_telegram_on_git_failure(_app: App
 #[laravel::test(app = isolated_vault_app)]
 async fn inbox_synthesis_skips_readme_and_underscore_templates(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "00_raw/inbox/README.md",
@@ -534,7 +561,7 @@ async fn inbox_synthesis_skips_readme_and_underscore_templates(_app: Application
         true,
     )?;
 
-    let run = inbox_synthesis::run(&vault, AutomationTrigger::Schedule).await?;
+    let run = inbox_synthesis::run(&ctx, AutomationTrigger::Schedule).await?;
     assert_eq!(run.status, AutomationStatus::Succeeded);
     assert!(run.summary.contains("1 synthesized, 0 skipped"));
 
@@ -582,7 +609,8 @@ async fn scheduled_jobs_execute_cleanly_via_handle(_app: Application) -> laravel
         "---\ntitle: Job Review Project\ntags:\n  - project\n---\n\n- [ ] Verify queue worker [high]\n",
         true,
     )?;
-    index_full_vault(&vault, false).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, false).await?;
 
     SynthesizeInbox {
         trigger: "schedule".to_string(),

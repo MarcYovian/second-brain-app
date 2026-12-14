@@ -4,6 +4,7 @@ pub mod tools;
 use serde_json::{Value, json};
 
 use crate::config::VaultConfig;
+use crate::vault::VaultContext;
 use protocol::{JsonRpcResponse, ParsedRpcMessage, RpcError, negotiate_protocol_version, parse_rpc_message};
 use tools::{ToolContext, find_tool, list_schemas};
 
@@ -72,7 +73,12 @@ async fn dispatch_tool_call(id: Value, params: Value, vault_config: VaultConfig)
         return JsonRpcResponse::err(id, RpcError::invalid_params(format!("Unknown tool: {name}")));
     };
 
-    match (tool.call)(ToolContext { vault_config }, arguments).await {
+    let vault = match VaultContext::resolve_default_legacy(&vault_config).await {
+        Ok(ctx) => ctx,
+        Err(err) => return JsonRpcResponse::err(id, RpcError::internal_error(err.to_string())),
+    };
+
+    match (tool.call)(ToolContext { vault }, arguments).await {
         Ok(call_result) => match serde_json::to_value(call_result) {
             Ok(val) => JsonRpcResponse::ok(id, val),
             Err(err) => JsonRpcResponse::err(id, RpcError::internal_error(err.to_string())),

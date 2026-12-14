@@ -10,6 +10,7 @@ use crate::models::{ApiToken, OAuthClient, User};
 #[model(table = "oauth_auth_codes")]
 pub struct OAuthAuthCode {
     pub id: i64,
+    pub vault_id: i64,
     pub oauth_client_id: i64,
     pub user_id: u64,
     #[serde(skip)]

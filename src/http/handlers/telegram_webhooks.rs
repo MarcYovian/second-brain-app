@@ -5,7 +5,7 @@ use serde_json::json;
 
 use crate::actions::capture_telegram;
 use crate::config::{TelegramConfig, VaultConfig};
-use crate::vault::Vault;
+use crate::vault::VaultContext;
 
 #[laravel::input]
 pub struct TelegramUpdate {
@@ -65,8 +65,8 @@ pub async fn store(
     };
 
     let sender = message.from.as_ref().and_then(|u| u.username.as_deref());
-    let vault = Vault::new(&vault_config.path)?;
-    let result = capture_telegram(&vault, text, sender, message.message_id).await?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    let result = capture_telegram(&ctx, text, sender, message.message_id).await?;
 
     Ok((StatusCode::CREATED, Json(json!({ "ok": true, "path": result.path }))).into_response())
 }

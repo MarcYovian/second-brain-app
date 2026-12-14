@@ -14,7 +14,7 @@ use crate::config::VaultConfig;
 use crate::http::handlers::{escape_like_pattern, tag_filter_condition, tags_from_json};
 use crate::models::{Note, NoteLink, NoteTask, TaskPriority, TaskStatus};
 use crate::vault::{
-    IndexOutcome, Vault, VaultError, VaultPath, index_single_note, parse_frontmatter, remove_note,
+    IndexOutcome, VaultContext, VaultError, VaultPath, index_single_note, parse_frontmatter, remove_note, scope,
     serialize_frontmatter,
 };
 
@@ -119,7 +119,12 @@ struct NoteMapItem {
     title: String,
 }
 
-pub async fn index(Query(filters): Query<NotesFilter>) -> laravel::Result<Page> {
+pub async fn index(vault_config: Section<VaultConfig>, Query(filters): Query<NotesFilter>) -> laravel::Result<Page> {
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    index_for_vault(&ctx, filters).await
+}
+
+pub(crate) async fn index_for_vault(ctx: &VaultContext, filters: NotesFilter) -> laravel::Result<Page> {
     let clean_folder = filters
         .folder
         .as_deref()
@@ -149,7 +154,7 @@ pub async fn index(Query(filters): Query<NotesFilter>) -> laravel::Result<Page> 
         db::raw!("(\"notes\".\"title\" ILIKE {pattern} OR \"notes\".\"path\" ILIKE {pattern})")
     });
 
-    let filtered_rows = Note::query()
+    let filtered_rows = scope::notes(ctx)
         .when_some(folder_cond, |query, cond| query.filter(cond))
         .when_some(tag_cond, |query, cond| query.filter(cond))
         .when_some(search_cond, |query, cond| query.filter(cond))
@@ -170,7 +175,7 @@ pub async fn index(Query(filters): Query<NotesFilter>) -> laravel::Result<Page> 
         })
         .collect();
 
-    let all_rows = Note::query().order_by(Note::path.asc()).get().await?;
+    let all_rows = scope::notes(ctx).order_by(Note::path.asc()).get().await?;
     let mut folder_set = BTreeSet::new();
     let mut tag_set = BTreeSet::new();
     let mut all_notes_tree = Vec::with_capacity(all_rows.len());
@@ -212,8 +217,9 @@ pub async fn index(Query(filters): Query<NotesFilter>) -> laravel::Result<Page> 
     ))
 }
 
-pub async fn create(Query(query): Query<CreateNoteQuery>) -> laravel::Result<Page> {
-    let existing = crate::http::handlers::distinct_note_folders().await?;
+pub async fn create(vault_config: Section<VaultConfig>, Query(query): Query<CreateNoteQuery>) -> laravel::Result<Page> {
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    let existing = crate::http::handlers::distinct_note_folders(&ctx).await?;
     let mut folder_set: BTreeSet<String> = DEFAULT_FOLDERS.iter().map(|s| (*s).to_string()).collect();
     folder_set.extend(existing);
 
@@ -259,7 +265,8 @@ pub async fn store(
         invalid!(path => "Cannot create notes inside the trash directory.");
     }
 
-    let vault = Vault::new(&vault_config.path)?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    let vault = ctx.fs();
     if let Err(err) = vault.resolve(vault_path.as_str()) {
         invalid!(path => err.to_string());
     }
@@ -285,7 +292,7 @@ pub async fn store(
         }
     }
 
-    let outcome = index_single_note(&vault, vault_path.as_str(), true).await?;
+    let outcome = index_single_note(&ctx, vault_path.as_str(), true).await?;
     let note_id = match outcome {
         IndexOutcome::Indexed { note_id, .. } | IndexOutcome::Skipped { note_id } => note_id,
     };
@@ -295,14 +302,23 @@ pub async fn store(
 }
 
 pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Page> {
-    let vault = Vault::new(&vault_config.path)?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    show_for_vault(&ctx, note).await
+}
+
+pub(crate) async fn show_for_vault(ctx: &VaultContext, note: Note) -> laravel::Result<Page> {
+    if note.vault_id != ctx.id() {
+        return Err(laravel::abort(404));
+    }
+
+    let vault = ctx.fs();
     let (content, missing_on_disk) = match vault.read_file(&note.path) {
         Ok(raw) => (raw, false),
         Err(VaultError::NotFound(_)) => (String::new(), true),
         Err(err) => return Err(err.into()),
     };
 
-    let outlink_rows = NoteLink::query()
+    let outlink_rows = scope::links(ctx)
         .with(NoteLink::target_note)
         .filter(NoteLink::source_note_id.eq(note.id))
         .order_by(NoteLink::line.asc())
@@ -322,7 +338,7 @@ pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Re
         })
         .collect();
 
-    let backlink_rows = NoteLink::query()
+    let backlink_rows = scope::links(ctx)
         .with(NoteLink::source_note)
         .filter(NoteLink::target_note_id.eq(Some(note.id)))
         .order_by(NoteLink::id.asc())
@@ -341,7 +357,7 @@ pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Re
         })
         .collect();
 
-    let task_rows = NoteTask::query()
+    let task_rows = scope::tasks(ctx)
         .filter(NoteTask::note_id.eq(note.id))
         .order_by(NoteTask::line.asc())
         .order_by(NoteTask::id.asc())
@@ -361,11 +377,7 @@ pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Re
         })
         .collect();
 
-    let note_map_rows: Vec<(i64, String, String)> = db::table("notes")
-        .select(["id", "path", "title"])
-        .order_by("path")
-        .get()
-        .await?;
+    let note_map_rows = scope::load_note_map(ctx).await?;
 
     let note_map: Vec<NoteMapItem> = note_map_rows
         .into_iter()
@@ -389,7 +401,16 @@ pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Re
 }
 
 pub async fn edit(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Page> {
-    let vault = Vault::new(&vault_config.path)?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    edit_for_vault(&ctx, note).await
+}
+
+pub(crate) async fn edit_for_vault(ctx: &VaultContext, note: Note) -> laravel::Result<Page> {
+    if note.vault_id != ctx.id() {
+        return Err(laravel::abort(404));
+    }
+
+    let vault = ctx.fs();
     let (content, missing_on_disk) = match vault.read_file(&note.path) {
         Ok(raw) => (raw, false),
         Err(VaultError::NotFound(_)) => (String::new(), true),
@@ -413,27 +434,49 @@ pub async fn update(
     note: Note,
     Valid(input): Valid<UpdateNoteInput>,
 ) -> laravel::Result<Redirect> {
-    let vault = Vault::new(&vault_config.path)?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    update_for_vault(&ctx, note, input).await
+}
+
+pub(crate) async fn update_for_vault(
+    ctx: &VaultContext,
+    note: Note,
+    input: UpdateNoteInput,
+) -> laravel::Result<Redirect> {
+    if note.vault_id != ctx.id() {
+        return Err(laravel::abort(404));
+    }
+
+    let vault = ctx.fs();
     let content = input.content.unwrap_or_default();
     if let Err(err) = parse_frontmatter(&content) {
         invalid!(content => format!("Invalid YAML frontmatter: {err}"));
     }
 
     vault.write_atomic(&note.path, &content, true)?;
-    index_single_note(&vault, &note.path, true).await?;
+    index_single_note(ctx, &note.path, true).await?;
 
     inertia::flash("toast", "Note saved.")?;
     Ok(redirect!(show, &note))
 }
 
 pub async fn destroy(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Redirect> {
-    let vault = Vault::new(&vault_config.path)?;
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    destroy_for_vault(&ctx, note).await
+}
+
+pub(crate) async fn destroy_for_vault(ctx: &VaultContext, note: Note) -> laravel::Result<Redirect> {
+    if note.vault_id != ctx.id() {
+        return Err(laravel::abort(404));
+    }
+
+    let vault = ctx.fs();
     match vault.delete_file(&note.path, false) {
         Ok(_) | Err(VaultError::NotFound(_)) => {}
         Err(err) => return Err(err.into()),
     }
 
-    remove_note(&note.path).await?;
+    remove_note(ctx, &note.path).await?;
 
     inertia::flash("toast", "Note moved to trash.")?;
     Ok(redirect!(index))

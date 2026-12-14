@@ -1,12 +1,15 @@
 use laravel::auth::Authenticated;
+use laravel::config::Section;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Serialize;
 
+use crate::config::VaultConfig;
 use crate::http::handlers::tags_from_json;
-use crate::models::{ApiToken, Note, NoteChunk, NoteLink, NoteTask, TaskPriority, TaskStatus, User};
+use crate::models::{ApiToken, Note, NoteLink, NoteTask, TaskPriority, TaskStatus, User};
+use crate::vault::{VaultContext, scope};
 
 #[derive(Serialize)]
 struct DashboardStats {
@@ -51,27 +54,35 @@ struct FolderCount {
 }
 
 #[laravel::auth::page(home)]
-pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<Page> {
-    let total_notes = Note::query().count().await?;
-    let total_chunks = NoteChunk::query().count().await?;
-    let total_links = NoteLink::query().count().await?;
-    let broken_links = NoteLink::query()
+pub async fn show(
+    Authenticated(user): Authenticated<User>,
+    vault_config: Section<VaultConfig>,
+) -> laravel::Result<Page> {
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+    show_for_vault(&user, &ctx).await
+}
+
+pub(crate) async fn show_for_vault(user: &User, ctx: &VaultContext) -> laravel::Result<Page> {
+    let total_notes = scope::notes(ctx).count().await?;
+    let total_chunks = scope::chunks(ctx).count().await?;
+    let total_links = scope::links(ctx).count().await?;
+    let broken_links = scope::links(ctx)
         .filter(NoteLink::target_note_id.is_null())
         .count()
         .await?;
-    let tasks_todo = NoteTask::query()
+    let tasks_todo = scope::tasks(ctx)
         .filter(NoteTask::status.eq(TaskStatus::Todo))
         .count()
         .await?;
-    let tasks_in_progress = NoteTask::query()
+    let tasks_in_progress = scope::tasks(ctx)
         .filter(NoteTask::status.eq(TaskStatus::InProgress))
         .count()
         .await?;
-    let tasks_done = NoteTask::query()
+    let tasks_done = scope::tasks(ctx)
         .filter(NoteTask::status.eq(TaskStatus::Done))
         .count()
         .await?;
-    let inbox_count = Note::query()
+    let inbox_count = scope::notes(ctx)
         .filter(Note::folder.eq("00_raw/inbox") | Note::folder.starts_with("00_raw/inbox/"))
         .count()
         .await?;
@@ -89,7 +100,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         api_tokens_count,
     };
 
-    let recent_rows = Note::query()
+    let recent_rows = scope::notes(ctx)
         .order_by(Note::modified_at.desc())
         .order_by(Note::id.desc())
         .limit(8)
@@ -108,7 +119,7 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         })
         .collect();
 
-    let upcoming_rows = NoteTask::query()
+    let upcoming_rows = scope::tasks(ctx)
         .with(NoteTask::note)
         .filter(NoteTask::status.ne(TaskStatus::Done))
         .order_by(db::raw!(
@@ -138,20 +149,11 @@ pub async fn show(Authenticated(user): Authenticated<User>) -> laravel::Result<P
         })
         .collect();
 
-    let folder_rows =
-        db::query!("SELECT folder, count(*)::bigint AS count FROM notes GROUP BY folder ORDER BY folder ASC")
-            .select()
-            .await?;
-
-    let mut folders = Vec::with_capacity(folder_rows.len());
-    for row in folder_rows {
-        let folder: String = row.try_get("folder")?;
-        let count: i64 = row.try_get("count")?;
-        folders.push(FolderCount {
-            folder,
-            count: count.max(0) as usize,
-        });
-    }
+    let folders: Vec<FolderCount> = scope::folder_counts(ctx)
+        .await?
+        .into_iter()
+        .map(|(folder, count)| FolderCount { folder, count })
+        .collect();
 
     Ok(inertia::render(
         "Dashboard/Show",

@@ -21,16 +21,19 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[laravel::test(app = isolated_vault_app)]
@@ -162,11 +165,12 @@ async fn incremental_reindex_skips_unchanged_and_force_reindexes_all(app: Applic
 #[laravel::test(app = isolated_vault_app)]
 async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic("01_projects/a.md", "# A\nLinks to [[b]].\n- [ ] Task A", true)?;
     vault.write_atomic("01_projects/b.md", "# B\nLinks to [[a]].\n- [ ] Task B", true)?;
 
-    let first = index_full_vault(&vault, false).await?;
+    let first = index_full_vault(&ctx, false).await?;
     assert_eq!(first.indexed, 2);
     assert_eq!(first.chunks, 2);
     assert_eq!(first.links, 2);
@@ -174,7 +178,7 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
 
     // Delete b.md from disk and run full index; b should be pruned and its relations cascaded.
     vault.delete_file("01_projects/b.md", true)?;
-    let second = index_full_vault(&vault, false).await?;
+    let second = index_full_vault(&ctx, false).await?;
     assert_eq!(second.removed, 1);
     assert_eq!(second.chunks, 1);
     assert_eq!(second.links, 1);
@@ -193,8 +197,8 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
     assert_eq!(remaining_link.target_note_id, None);
 
     // Removing a.md directly removes the note and cascades its outgoing link and task.
-    assert!(remove_note("01_projects/a.md").await?);
-    assert!(!remove_note("01_projects/a.md").await?);
+    assert!(remove_note(&ctx, "01_projects/a.md").await?);
+    assert!(!remove_note(&ctx, "01_projects/a.md").await?);
     assert_eq!(Note::query().count().await?, 0);
     assert_eq!(NoteLink::query().count().await?, 0);
     assert_eq!(NoteTask::query().count().await?, 0);
@@ -205,9 +209,10 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
 #[laravel::test(app = isolated_vault_app)]
 async fn single_note_index_resolves_incoming_broken_links(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic("00_raw/source.md", "# Source\nSee [[target]].", true)?;
-    let first = index_single_note(&vault, "00_raw/source.md", false).await?;
+    let first = index_single_note(&ctx, "00_raw/source.md", false).await?;
     assert!(matches!(
         first,
         IndexOutcome::Indexed {
@@ -221,7 +226,7 @@ async fn single_note_index_resolves_incoming_broken_links(_app: Application) -> 
     assert_eq!(link_before.target_note_id, None);
 
     vault.write_atomic("02_wiki/target.md", "# Target", true)?;
-    let second = index_single_note(&vault, "02_wiki/target.md", false).await?;
+    let second = index_single_note(&ctx, "02_wiki/target.md", false).await?;
     let target_id = match second {
         IndexOutcome::Indexed { note_id, .. } => note_id,
         IndexOutcome::Skipped { .. } => panic!("expected target note to be indexed"),

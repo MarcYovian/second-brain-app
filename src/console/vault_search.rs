@@ -2,7 +2,8 @@ use std::time::Instant;
 
 use laravel::console::{Console, command};
 
-use crate::vault::{SearchMode, hybrid_search};
+use crate::config::VaultConfig;
+use crate::vault::{SearchMode, VaultContext, hybrid_search};
 
 /// Search indexed vault chunks using text, semantic, or hybrid mode.
 #[command("vault:search")]
@@ -30,8 +31,10 @@ pub async fn vault_search(
         SearchMode::Hybrid => alpha.clamp(0.0, 1.0),
     };
 
+    let vault_config = laravel::config().section::<VaultConfig>().clone();
+    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     let started = Instant::now();
-    let hits = hybrid_search(&query, limit, effective_alpha, min_similarity).await?;
+    let hits = hybrid_search(&ctx, &query, limit, effective_alpha, min_similarity).await?;
     let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
 
     console.info(format!(

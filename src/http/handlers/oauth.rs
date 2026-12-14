@@ -12,8 +12,9 @@ use laravel::url;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::config::OAuthConfig;
+use crate::config::{OAuthConfig, VaultConfig};
 use crate::models::{ApiToken, OAuthAuthCode, OAuthClient, OAuthRefreshToken, User, is_valid_redirect_uri};
+use crate::vault::VaultContext;
 
 const ALLOWED_SCOPE: &str = "mcp";
 
@@ -360,8 +361,12 @@ pub async fn authorize_store(
 
     let (plain_code, code_hash) = OAuthAuthCode::generate_code();
     let expires_at = laravel::now() + oauth_config.auth_code_ttl_secs.seconds();
+    let vault_id = VaultContext::resolve_default_legacy(laravel::config().section::<VaultConfig>())
+        .await?
+        .id();
 
     create!(OAuthAuthCode {
+        vault_id,
         oauth_client_id: client.id,
         user_id: user.id,
         code_hash: &code_hash,
@@ -448,6 +453,7 @@ async fn authenticate_token_client(request: &Request, input: &TokenRequestInput)
 async fn mint_oauth_token_pair(
     client: &OAuthClient,
     user_id: u64,
+    vault_id: i64,
     scope: &str,
     resource: Option<&str>,
     oauth_config: &OAuthConfig,
@@ -469,6 +475,7 @@ async fn mint_oauth_token_pair(
 
     let (plain_refresh, refresh_hash) = OAuthRefreshToken::generate_token();
     create!(OAuthRefreshToken {
+        vault_id,
         oauth_client_id: client.id,
         user_id: user_id,
         api_token_id: api_token.id,
@@ -605,6 +612,7 @@ async fn handle_authorization_code_grant(
         let (access, refresh) = mint_oauth_token_pair(
             client,
             auth_code.user_id,
+            auth_code.vault_id,
             &auth_code.scope,
             effective_resource.as_deref(),
             oauth_config,
@@ -696,6 +704,7 @@ async fn handle_refresh_token_grant(
         let (access, refresh) = mint_oauth_token_pair(
             client,
             rt.user_id,
+            rt.vault_id,
             &rt.scope,
             effective_resource.as_deref(),
             oauth_config,

@@ -1,24 +1,25 @@
 use laravel::time::{Dates, ToSpan};
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::models::{AutomationRun, AutomationTrigger, Note, NoteTask, TaskStatus, record_run};
+use crate::models::{AutomationRun, AutomationTrigger, Note, NoteTask, TaskStatus};
 use crate::vault::{
-    PatchMode, PeriodType, Vault, VaultError, index_single_note, patch_markdown, periodic_note_path,
+    PatchMode, PeriodType, VaultContext, VaultError, index_single_note, patch_markdown, periodic_note_path, scope,
     serialize_frontmatter,
 };
 
 const WEEKLY_REVIEW_HEADING: &str = "## Weekly Review";
 
 /// Generate or update the current weekly periodic note with task stats and recent notes.
-pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
-    record_run("review:weekly", trigger, || async {
+pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
+    scope::record_vault_run(ctx, "review:weekly", trigger, || async {
+        let vault = ctx.fs();
         let now = laravel::now();
         let today = now.date();
         let seven_days_ago = now.minus(7.days()).timestamp();
         let iso = today.iso_week_date();
         let week_label = format!("{:04}-W{:02}", iso.year(), iso.week());
 
-        let tasks = NoteTask::query()
+        let tasks = scope::tasks(ctx)
             .with(NoteTask::note)
             .order_by(NoteTask::due_on.asc())
             .order_by(NoteTask::id.asc())
@@ -55,7 +56,7 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
             }
         }
 
-        let recent_notes = Note::query()
+        let recent_notes = scope::notes(ctx)
             .filter(Note::modified_at.ge(seven_days_ago))
             .order_by(Note::modified_at.desc())
             .order_by(Note::path.asc())
@@ -105,7 +106,7 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
         };
 
         vault.write_atomic(&weekly_path, &updated_content, true)?;
-        index_single_note(vault, &weekly_path, true).await?;
+        index_single_note(ctx, &weekly_path, true).await?;
 
         let summary = format!(
             "Weekly review written to {weekly_path} (todo: {todo_count}, in_progress: {in_progress_count}, done: {done_count}, stalled/overdue: {}, recent_notes: {})",

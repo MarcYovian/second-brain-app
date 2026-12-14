@@ -1,6 +1,7 @@
 use laravel::queue::{Queueable, job};
 
-use crate::vault::remove_note;
+use crate::config::VaultConfig;
+use crate::vault::{VaultContext, remove_note};
 
 #[derive(Queueable)]
 pub struct RemoveNote {
@@ -10,7 +11,9 @@ pub struct RemoveNote {
 #[job(tries = 3)]
 impl RemoveNote {
     async fn handle(self) -> laravel::Result<()> {
-        remove_note(&self.path).await?;
+        let vault_config = laravel::config().section::<VaultConfig>().clone();
+        let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+        remove_note(&ctx, &self.path).await?;
         Ok(())
     }
 }
