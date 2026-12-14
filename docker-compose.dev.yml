@@ -59,7 +59,7 @@ services:
               mkdir -p /tmp/home &&
               [ -x ./node_modules/.bin/vp ] || npm ci;
               cargo run -- migrate --force &&
-              ./node_modules/.bin/vp dev --host 0.0.0.0 &
+              ./node_modules/.bin/vp dev --host 0.0.0.0 --port ${VITE_PORT:-5174} &
               exec ./node_modules/.bin/nodemon --watch src --watch database/migrations --watch Cargo.toml --watch .env --ext rs,toml,env --delay 300ms --signal SIGTERM --exec "cargo run"
             '
         environment:
@@ -69,10 +69,11 @@ services:
             SERVER_HOST: 0.0.0.0
             SERVER_PORT: '8000'
             VAULTS_ROOT: /vaults
+            VITE_PORT: ${VITE_PORT:-5174}
             FASTEMBED_CACHE_PATH: /fastembed_cache
         ports:
             - '127.0.0.1:${APP_PORT:-8098}:8000'
-            - '127.0.0.1:5173:5173'
+            - '127.0.0.1:${VITE_PORT:-5174}:${VITE_PORT:-5174}'
         volumes:
             - .:/app
             - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
