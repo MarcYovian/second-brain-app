@@ -5,6 +5,9 @@ mod note;
 mod note_chunk;
 mod note_link;
 mod note_task;
+mod oauth_auth_code;
+mod oauth_client;
+mod oauth_refresh_token;
 mod user;
 
 pub use api_token::ApiToken;
@@ -14,4 +17,7 @@ pub use note::{Note, NoteFactory};
 pub use note_chunk::NoteChunk;
 pub use note_link::NoteLink;
 pub use note_task::{NoteTask, TaskPriority, TaskStatus};
+pub use oauth_auth_code::OAuthAuthCode;
+pub use oauth_client::{OAuthClient, constant_time_eq, is_valid_redirect_uri};
+pub use oauth_refresh_token::OAuthRefreshToken;
 pub use user::{User, UserFactory};

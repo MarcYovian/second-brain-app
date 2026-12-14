@@ -1,13 +1,35 @@
 use laravel::auth::{Authenticate, RedirectIfAuthenticated};
-use laravel::http::middleware::Throttle;
+use laravel::http::middleware::{PreventRequestForgery, Throttle};
 use laravel::prelude::*;
 
 use crate::http::handlers::{
-    api_tokens, automation_runs, dashboard, graph, index_rebuilds, integrations, notes, search, sessions, tasks,
-    vault_syncs,
+    api_tokens, automation_runs, dashboard, graph, index_rebuilds, integrations, notes, oauth, oauth_clients,
+    oauth_metadata, search, sessions, tasks, vault_syncs,
 };
 
 pub fn routes(route: &mut Router) {
+    route.get(
+        "/.well-known/oauth-protected-resource",
+        oauth_metadata::protected_resource,
+    );
+    route.get(
+        "/.well-known/oauth-protected-resource/api/mcp",
+        oauth_metadata::protected_resource_mcp,
+    );
+    route.get(
+        "/.well-known/oauth-authorization-server",
+        oauth_metadata::authorization_server,
+    );
+
+    route
+        .post("/oauth/token", oauth::token)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(Throttle::per_minute(30).bucket("oauth"));
+    route
+        .post("/oauth/register", oauth::register)
+        .without_middleware::<PreventRequestForgery>()
+        .middleware(Throttle::per_minute(10).bucket("oauth-dcr"));
+
     route.middleware(RedirectIfAuthenticated).group(|route| {
         route.get("/login", sessions::create);
         route
@@ -17,6 +39,11 @@ pub fn routes(route: &mut Router) {
 
     route.middleware(Authenticate).group(|route| {
         route.delete("/logout", sessions::destroy);
+
+        route.get("/oauth/authorize", oauth::authorize_show);
+        route.post("/oauth/authorize", oauth::authorize_store);
+        route.post("/oauth-clients", oauth_clients::store);
+        route.delete("/oauth-clients/{o_auth_client}", oauth_clients::destroy);
 
         route.get("/", dashboard::show);
 

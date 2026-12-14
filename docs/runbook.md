@@ -197,3 +197,19 @@ Siapkan environment `production` di GitHub repo Settings -> Environments -> `pro
 - `HOMELAB_USER` (username SSH di homeserver)
 - `HOMELAB_SSH_KEY` (private key SSH untuk login ke homeserver)
 - `HOMELAB_APP_DIR` (path absolut repo `second-brain-app` di homeserver, misal `/opt/second-brain/second-brain-app`)
+
+---
+
+## 8. Menghubungkan Gemini Web / Claude Web via OAuth 2.1 MCP
+
+Endpoint `POST /api/mcp` mendukung **OAuth 2.1 + PKCE (S256)** sesuai spesifikasi MCP (RFC 9728 + RFC 8414 + RFC 8707) di samping Static Bearer Token (`/api-tokens`).
+
+1. Di dialog **Terhubung ke server MCP** pada Gemini Web, klik **Salin URI pengalihan** (format: `https://oauth-redirect.googleusercontent.com/r/...`).
+2. Buka halaman **Integrations & MCP** (`/integrations`) di web Second Brain.
+3. Pada bagian **OAuth 2.1 MCP Clients**, isi **Client Name** (misal `Gemini Web`) dan tempel **Redirect URI** tersebut, lalu klik **Register OAuth Client**.
+4. Salin **Client ID** dan **Client Secret** yang muncul sekali di banner.
+5. Kembali ke dialog Gemini Web, masukkan:
+   - **URL Server MCP:** `https://<domain-produksi-anda>/api/mcp`
+   - **Client ID** dan **Rahasia klien** dari langkah 4
+6. Klik **Berikutnya**, login ke Second Brain jika diminta, lalu klik **Allow Access** pada halaman konfirmasi OAuth.
+7. Opsional: atur `OAUTH_ALLOW_DCR=true` di `.env` jika ingin mengizinkan Dynamic Client Registration (RFC 7591) untuk client yang membutuhkannya. Default-nya `false`.

@@ -17,9 +17,16 @@ export interface SharedProps {
     [key: string]: unknown;
 }
 
+export interface CreatedOAuthClient {
+    name: string;
+    client_id: string;
+    client_secret: string | null;
+}
+
 export interface FlashData {
     toast?: string;
     created_token?: string;
+    created_oauth_client?: CreatedOAuthClient;
     [key: string]: unknown;
 }
 
@@ -225,12 +232,38 @@ export interface McpToolSummary {
     description: string;
 }
 
+export interface OAuthClientItem {
+    id: number;
+    name: string;
+    client_id: string;
+    redirect_uris: string[];
+    is_public: boolean;
+    is_dynamic: boolean;
+    last_used_at: string | null;
+    created_at: string;
+}
+
+export interface OAuthAuthorizeProps {
+    client_name: string;
+    client_id: string;
+    redirect_uri: string;
+    scope: string;
+    state: string | null;
+    code_challenge: string;
+    code_challenge_method: string;
+    resource: string;
+    mcp_endpoint: string;
+}
+
 export interface IntegrationsIndexProps {
     app_url: string;
     mcp_endpoint: string;
     capture_endpoint: string;
     web_clip_endpoint: string;
     telegram_webhook_endpoint: string;
+    oauth_metadata_url: string;
+    oauth_allow_dcr: boolean;
+    oauth_clients: OAuthClientItem[];
     tools: McpToolSummary[];
 }
 

@@ -5,7 +5,9 @@ use serde_json::json;
 
 use crate::http::guards::ApiTokens;
 use crate::http::handlers::{captures, daily_harvests, mcp, telegram_webhooks, web_clips};
-use crate::http::middleware::{RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, TelegramSecret};
+use crate::http::middleware::{
+    McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, TelegramSecret,
+};
 
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
@@ -30,6 +32,7 @@ pub fn routes(route: &mut Router) {
 
     route
         .middleware((
+            McpWwwAuthenticate,
             Authenticate::via::<ApiTokens>(),
             RequireMcpAbility,
             Throttle::per_minute(120).bucket("mcp"),
