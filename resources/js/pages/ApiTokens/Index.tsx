@@ -1,15 +1,20 @@
-import { Head, router, useForm, usePage } from '@inertiajs/react';
-import { AlertTriangle, Check, Copy, KeyRound, Plus, Shield, Trash2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
+import { AlertTriangle, Check, Copy, Database, KeyRound, Plus, Shield, Trash2, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import AppLayout from '../../layouts/AppLayout';
-import type { ApiTokensIndexProps, SharedProps } from '../../types';
+import type { ApiTokensIndexProps, SharedProps, VaultSummary } from '../../types';
 
-export default function ApiTokensIndex({ tokens, available_abilities }: ApiTokensIndexProps) {
+export default function ApiTokensIndex({ tokens, available_abilities, vaults: vaultsProp }: ApiTokensIndexProps) {
     const page = usePage<SharedProps>();
     const rawCreatedToken = page.flash?.created_token;
     const createdToken = typeof rawCreatedToken === 'string' ? rawCreatedToken : null;
+
+    const availableVaults: VaultSummary[] = useMemo(
+        () => (vaultsProp ?? page.props.vaults ?? []).filter((v) => !v.archived_at),
+        [vaultsProp, page.props.vaults],
+    );
 
     const [bannerDismissed, setBannerDismissed] = useState(false);
     const [copied, setCopied] = useState(false);
@@ -18,9 +23,11 @@ export default function ApiTokensIndex({ tokens, available_abilities }: ApiToken
     const { data, setData, post, processing, errors, reset } = useForm<{
         name: string;
         abilities: string[];
+        vault_ids: number[];
     }>({
         name: '',
         abilities: available_abilities.includes('mcp') ? ['mcp'] : [],
+        vault_ids: [],
     });
 
     useEffect(() => {
@@ -38,6 +45,17 @@ export default function ApiTokensIndex({ tokens, available_abilities }: ApiToken
             );
         } else {
             setData('abilities', [...data.abilities, ability]);
+        }
+    }
+
+    function toggleVault(vaultId: number) {
+        if (data.vault_ids.includes(vaultId)) {
+            setData(
+                'vault_ids',
+                data.vault_ids.filter((id) => id !== vaultId),
+            );
+        } else {
+            setData('vault_ids', [...data.vault_ids, vaultId]);
         }
     }
 
@@ -181,9 +199,55 @@ export default function ApiTokensIndex({ tokens, available_abilities }: ApiToken
                             {errors.abilities && <p className="mt-1 text-xs text-rose-500">{errors.abilities}</p>}
                         </div>
 
+                        <div>
+                            <div className="mb-2 flex items-center justify-between gap-2">
+                                <span className="block text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                                    Vault Grants (required, select at least 1)
+                                </span>
+                                <Link
+                                    href="/vaults"
+                                    className="text-[11px] font-medium text-violet-600 hover:underline dark:text-violet-400"
+                                >
+                                    Manage vaults
+                                </Link>
+                            </div>
+                            {availableVaults.length === 0 ? (
+                                <p className="rounded-lg border border-dashed border-zinc-300 px-3 py-2.5 text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                                    No active vaults available. Create a vault before generating a token.
+                                </p>
+                            ) : (
+                                <div className="flex flex-wrap gap-2.5">
+                                    {availableVaults.map((vault) => {
+                                        const checked = data.vault_ids.includes(vault.id);
+                                        return (
+                                            <label
+                                                key={vault.id}
+                                                className={`inline-flex cursor-pointer items-center gap-2 rounded-lg border px-3 py-2 text-xs font-medium transition ${
+                                                    checked
+                                                        ? 'border-emerald-500 bg-emerald-500/12 text-emerald-800 dark:text-emerald-200'
+                                                        : 'border-zinc-200 bg-zinc-50 text-zinc-600 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-400'
+                                                }`}
+                                            >
+                                                <input
+                                                    type="checkbox"
+                                                    checked={checked}
+                                                    onChange={() => toggleVault(vault.id)}
+                                                    className="rounded border-zinc-300 text-emerald-600 focus:ring-emerald-500 dark:border-zinc-700 dark:bg-zinc-900"
+                                                />
+                                                <Database className="h-3.5 w-3.5 shrink-0 opacity-75" />
+                                                <span>{vault.name}</span>
+                                                <span className="font-mono text-[10px] opacity-75">({vault.slug})</span>
+                                            </label>
+                                        );
+                                    })}
+                                </div>
+                            )}
+                            {errors.vault_ids && <p className="mt-1 text-xs text-rose-500">{errors.vault_ids}</p>}
+                        </div>
+
                         <button
                             type="submit"
-                            disabled={processing || data.abilities.length === 0}
+                            disabled={processing || data.abilities.length === 0 || data.vault_ids.length === 0}
                             className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-4 py-2 text-sm font-medium text-white transition hover:bg-violet-500 disabled:opacity-50"
                         >
                             <KeyRound className="h-4 w-4" />
@@ -222,6 +286,22 @@ export default function ApiTokensIndex({ tokens, available_abilities }: ApiToken
                                                     {ability}
                                                 </span>
                                             ))}
+                                            {token.vaults && token.vaults.length > 0 ? (
+                                                token.vaults.map((vault) => (
+                                                    <span
+                                                        key={vault.id}
+                                                        className="inline-flex items-center gap-1 rounded bg-emerald-500/12 px-2 py-0.5 font-mono text-[11px] font-medium text-emerald-700 dark:text-emerald-300"
+                                                        title={`Vault: ${vault.name}`}
+                                                    >
+                                                        <Database className="h-3 w-3" />
+                                                        <span>{vault.slug}</span>
+                                                    </span>
+                                                ))
+                                            ) : (
+                                                <span className="rounded bg-amber-500/12 px-2 py-0.5 font-mono text-[11px] text-amber-700 dark:text-amber-300">
+                                                    no vault grants
+                                                </span>
+                                            )}
                                         </div>
                                         <div className="flex flex-wrap gap-3 font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                                             <span>Created: {token.created_at.slice(0, 10)}</span>

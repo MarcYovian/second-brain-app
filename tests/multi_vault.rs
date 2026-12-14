@@ -368,17 +368,21 @@ async fn data_isolation_and_web_idor_and_composite_fk_constraints_hold(app: Appl
     app.get(format!("/notes/{nb_id}"))
         .acting_as(&user)
         .await
-        .assert_not_found();
-    app.get(format!("/notes/{nb_id}/edit"))
+        .assert_redirect_to(format!("/v/personal/notes/{nb_id}"));
+    app.get(format!("/v/personal/notes/{nb_id}"))
         .acting_as(&user)
         .await
         .assert_not_found();
-    app.put(format!("/notes/{nb_id}"))
+    app.get(format!("/v/personal/notes/{nb_id}/edit"))
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.put(format!("/v/personal/notes/{nb_id}"))
         .acting_as(&user)
         .json(json!({ "content": "hijack" }))
         .await
         .assert_not_found();
-    app.delete(format!("/notes/{nb_id}"))
+    app.delete(format!("/v/personal/notes/{nb_id}"))
         .acting_as(&user)
         .await
         .assert_not_found();

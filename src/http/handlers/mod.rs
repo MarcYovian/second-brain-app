@@ -20,6 +20,7 @@ pub mod sessions;
 pub mod tasks;
 pub mod telegram_webhooks;
 pub mod vault_syncs;
+pub mod vaults;
 pub mod web_clips;
 
 pub(crate) fn tags_from_json(value: &serde_json::Value) -> Vec<String> {

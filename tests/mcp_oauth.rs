@@ -198,10 +198,10 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
         .acting_as(&user)
         .form([("name", "Gemini Web"), ("redirect_uris", GEMINI_REDIRECT_URI)])
         .await
-        .assert_redirect_to("/integrations");
+        .assert_redirect_to("/v/personal/integrations");
 
     // Confirm Integrations page exposes registered OAuth client and flash secret was generated.
-    app.get("/integrations")
+    app.get("/v/personal/integrations")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -387,7 +387,7 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
     app.delete(format!("/oauth-clients/{}", created_client.id))
         .acting_as(&user)
         .await
-        .assert_redirect_to("/integrations");
+        .assert_redirect_to("/v/personal/integrations");
 
     app.post("/api/mcp")
         .token(&access_token_2)

@@ -1,8 +1,7 @@
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::config::VaultConfig;
 use crate::vault::{VaultContext, hybrid_search};
 
 const DEFAULT_LIMIT: usize = 15;
@@ -17,10 +16,9 @@ pub struct SearchQueryParams {
 }
 
 pub async fn index(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     Query(params): Query<SearchQueryParams>,
 ) -> laravel::Result<Json<serde_json::Value>> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     let query_str = params.q.unwrap_or_default().trim().to_string();
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 

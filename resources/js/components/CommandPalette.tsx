@@ -1,5 +1,6 @@
 import { router } from '@inertiajs/react';
 import {
+    Database,
     FilePlus2,
     FileText,
     FolderTree,
@@ -14,6 +15,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { useCurrentVault, vaultPath } from '../lib/vaultRoutes';
 import type { SearchHit, SearchMode, SearchResponse } from '../types';
 
 interface CommandPaletteProps {
@@ -24,25 +26,26 @@ interface CommandPaletteProps {
 interface QuickAction {
     id: string;
     label: string;
-    hint: string;
-    href: string;
-    icon: 'dashboard' | 'notes' | 'create' | 'graph' | 'tasks' | 'integrations' | 'tokens';
+    path: string;
+    scoped: boolean;
+    icon: 'dashboard' | 'notes' | 'create' | 'graph' | 'tasks' | 'integrations' | 'tokens' | 'vaults';
 }
 
-const QUICK_ACTIONS: QuickAction[] = [
-    { id: 'nav-dashboard', label: 'Go to Dashboard', hint: '/', href: '/', icon: 'dashboard' },
-    { id: 'nav-notes', label: 'Browse All Notes', hint: '/notes', href: '/notes', icon: 'notes' },
-    { id: 'nav-create', label: 'Create New Note', hint: '/notes/create', href: '/notes/create', icon: 'create' },
-    { id: 'nav-graph', label: 'Open Knowledge Graph', hint: '/graph', href: '/graph', icon: 'graph' },
-    { id: 'nav-tasks', label: 'Open Task Board', hint: '/tasks', href: '/tasks', icon: 'tasks' },
+const QUICK_ACTION_DEFS: QuickAction[] = [
+    { id: 'nav-dashboard', label: 'Go to Dashboard', path: '/dashboard', scoped: true, icon: 'dashboard' },
+    { id: 'nav-notes', label: 'Browse All Notes', path: '/notes', scoped: true, icon: 'notes' },
+    { id: 'nav-create', label: 'Create New Note', path: '/notes/create', scoped: true, icon: 'create' },
+    { id: 'nav-graph', label: 'Open Knowledge Graph', path: '/graph', scoped: true, icon: 'graph' },
+    { id: 'nav-tasks', label: 'Open Task Board', path: '/tasks', scoped: true, icon: 'tasks' },
     {
         id: 'nav-integrations',
         label: 'Integrations & MCP',
-        hint: '/integrations',
-        href: '/integrations',
+        path: '/integrations',
+        scoped: true,
         icon: 'integrations',
     },
-    { id: 'nav-tokens', label: 'Manage API Tokens', hint: '/api-tokens', href: '/api-tokens', icon: 'tokens' },
+    { id: 'nav-tokens', label: 'Manage API Tokens', path: '/api-tokens', scoped: false, icon: 'tokens' },
+    { id: 'nav-vaults', label: 'Manage Vaults', path: '/vaults', scoped: false, icon: 'vaults' },
 ];
 
 const MODES: Array<{ value: SearchMode; label: string }> = [
@@ -67,10 +70,13 @@ function QuickActionIcon({ kind }: { kind: QuickAction['icon'] }) {
             return <Plug className="h-4 w-4 text-fuchsia-400" />;
         case 'tokens':
             return <KeyRound className="h-4 w-4 text-zinc-400" />;
+        case 'vaults':
+            return <Database className="h-4 w-4 text-violet-400" />;
     }
 }
 
 export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
+    const currentVault = useCurrentVault();
     const [query, setQuery] = useState('');
     const [mode, setMode] = useState<SearchMode>('hybrid');
     const [results, setResults] = useState<SearchHit[]>([]);
@@ -82,18 +88,31 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
     const trimmedQuery = query.trim();
     const isSearchActive = trimmedQuery.length > 0;
 
+    const quickActions = useMemo(
+        () =>
+            QUICK_ACTION_DEFS.map((action) => {
+                const href = action.scoped ? vaultPath(action.path, currentVault) : action.path;
+                return {
+                    ...action,
+                    href,
+                    hint: href,
+                };
+            }),
+        [currentVault],
+    );
+
     const selectableItems = useMemo(() => {
         if (isSearchActive) {
             return results.map((hit) => ({
                 key: `${hit.note_id}-${hit.chunk_id}`,
-                href: `/notes/${hit.note_id}`,
+                href: vaultPath(`/notes/${hit.note_id}`, currentVault),
             }));
         }
-        return QUICK_ACTIONS.map((action) => ({
+        return quickActions.map((action) => ({
             key: action.id,
             href: action.href,
         }));
-    }, [isSearchActive, results]);
+    }, [isSearchActive, results, quickActions, currentVault]);
 
     useEffect(() => {
         if (!open) {
@@ -130,7 +149,8 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                     mode,
                     limit: '15',
                 });
-                const response = await fetch(`/search?${params.toString()}`, {
+                const searchEndpoint = vaultPath('/search', currentVault);
+                const response = await fetch(`${searchEndpoint}?${params.toString()}`, {
                     headers: { Accept: 'application/json' },
                     signal: controller.signal,
                 });
@@ -157,7 +177,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
             window.clearTimeout(debounce);
             controller.abort();
         };
-    }, [open, isSearchActive, trimmedQuery, mode]);
+    }, [open, isSearchActive, trimmedQuery, mode, currentVault]);
 
     if (!open) {
         return null;
@@ -267,7 +287,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                                 Quick Navigation
                             </div>
                             <ul className="space-y-0.5">
-                                {QUICK_ACTIONS.map((action, index) => {
+                                {quickActions.map((action, index) => {
                                     const active = index === activeIndex;
                                     return (
                                         <li key={action.id}>
@@ -311,7 +331,7 @@ export default function CommandPalette({ open, onClose }: CommandPaletteProps) {
                                         <button
                                             type="button"
                                             onMouseEnter={() => setActiveIndex(index)}
-                                            onClick={() => navigateTo(`/notes/${hit.note_id}`)}
+                                            onClick={() => navigateTo(vaultPath(`/notes/${hit.note_id}`, currentVault))}
                                             className={`w-full rounded-lg px-3 py-2.5 text-left transition ${
                                                 active
                                                     ? 'bg-violet-500/12 dark:bg-violet-500/20'

@@ -1,4 +1,4 @@
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -6,7 +6,6 @@ use laravel::time::civil::Date;
 use laravel::validation::invalid;
 use serde::Serialize;
 
-use crate::config::VaultConfig;
 use crate::http::handlers::{distinct_note_folders, escape_like_pattern};
 use crate::models::{Note, NoteTask, TaskPriority, TaskStatus};
 use crate::vault::{VaultContext, VaultError, index_single_note, scope, toggle_task_line};
@@ -40,8 +39,10 @@ struct TaskListItem {
     due_on: Option<Date>,
 }
 
-pub async fn index(vault_config: Section<VaultConfig>, Query(filters): Query<TasksFilter>) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn index(
+    Extension(ctx): Extension<VaultContext>,
+    Query(filters): Query<TasksFilter>,
+) -> laravel::Result<Page> {
     index_for_vault(&ctx, filters).await
 }
 
@@ -124,11 +125,10 @@ pub(crate) async fn index_for_vault(ctx: &VaultContext, filters: TasksFilter) ->
 }
 
 pub async fn update(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     note_task: NoteTask,
     Valid(input): Valid<UpdateTaskInput>,
 ) -> laravel::Result<Redirect> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     update_for_vault(&ctx, note_task, input).await
 }
 

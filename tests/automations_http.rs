@@ -137,6 +137,7 @@ async fn daily_harvest_api_enforces_harvest_ability_and_deduplicates(app: Applic
 #[laravel::test(app = isolated_vault_app)]
 async fn automations_page_requires_auth_and_renders_inertia_props(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
     vault.write_atomic(
         "00_raw/inbox/2026-12-13-idea.md",
         "---\ntitle: Idea\ntags:\n  - inbox\n---\n\nQuick inbox idea.\n",
@@ -147,16 +148,21 @@ async fn automations_page_requires_auth_and_renders_inertia_props(app: Applicati
 
     // Unauthenticated GET -> 302 redirect to /login
     app.get("/automations").await.assert_redirect_to("/login");
+    app.get("/v/personal/automations").await.assert_redirect_to("/login");
 
     // Unauthenticated POST -> 302 redirect to /login
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .form([("name", "vault:lint")])
         .await
         .assert_redirect_to("/login");
 
-    let user = User::factory().create().await?;
-
+    // Legacy GET /automations redirects to /v/personal/automations
     app.get("/automations")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/v/personal/automations");
+
+    app.get("/v/personal/automations")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -175,6 +181,7 @@ async fn automations_page_requires_auth_and_renders_inertia_props(app: Applicati
 #[laravel::test(app = isolated_vault_app)]
 async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
     vault.write_atomic(
         "00_raw/inbox/2026-12-13-capture.md",
         "---\ntitle: Capture Topic\ntags:\n  - inbox\n---\n\nBody for synthesis.\n",
@@ -188,20 +195,18 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
     let ctx = app::testing::vault_context().await?;
     index_full_vault(&ctx, true).await?;
 
-    let user = User::factory().create().await?;
-
     // Unknown automation name rejected cleanly via JSON (422) and form (redirect back with errors)
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .acting_as(&user)
-        .from("/automations")
+        .from("/v/personal/automations")
         .json(json!({ "name": "unknown:job" }))
         .await
         .assert_unprocessable()
         .assert_invalid(&["name"]);
 
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .acting_as(&user)
-        .from("/automations")
+        .from("/v/personal/automations")
         .form([("name", "unknown:job")])
         .await
         .assert_redirect_back_with_errors(&["name"]);
@@ -209,9 +214,9 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
     // Manual trigger for vault:lint, inbox:synthesize, review:weekly
     for automation_name in ["vault:lint", "inbox:synthesize", "review:weekly"] {
         let res = app
-            .post("/automations")
+            .post("/v/personal/automations")
             .acting_as(&user)
-            .from("/automations")
+            .from("/v/personal/automations")
             .form([("name", automation_name)])
             .follow_redirects()
             .await;
@@ -233,7 +238,7 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
     }
 
     // Verify inbox synthesis updated inbox_stats on Automations/Index
-    app.get("/automations")
+    app.get("/v/personal/automations")
         .acting_as(&user)
         .await
         .assert_ok()

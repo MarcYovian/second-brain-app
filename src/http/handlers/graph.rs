@@ -1,10 +1,9 @@
 use std::collections::{BTreeSet, HashMap};
 
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
-use crate::config::VaultConfig;
 use crate::http::handlers::tags_from_json;
 use crate::models::{Note, NoteLink};
 use crate::vault::{VaultContext, scope};
@@ -27,8 +26,7 @@ struct GraphEdge {
     target_path: String,
 }
 
-pub async fn show(vault_config: Section<VaultConfig>) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn show(Extension(ctx): Extension<VaultContext>) -> laravel::Result<Page> {
     show_for_vault(&ctx).await
 }
 

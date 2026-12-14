@@ -1,4 +1,4 @@
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
 use laravel::time::Timestamp;
@@ -6,7 +6,6 @@ use laravel::validation::invalid;
 use serde::Serialize;
 
 use crate::actions::{daily_reminder, inbox_synthesis, vault_lint, vault_sync, weekly_review};
-use crate::config::VaultConfig;
 use crate::models::{AutomationRun, AutomationStatus, AutomationTrigger, InboxItem, InboxItemStatus};
 use crate::vault::{VaultContext, scope};
 
@@ -101,8 +100,7 @@ struct AutomationSummary {
     last_run_at: Option<Timestamp>,
 }
 
-pub async fn index(vault_config: Section<VaultConfig>) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn index(Extension(ctx): Extension<VaultContext>) -> laravel::Result<Page> {
     index_for_vault(&ctx).await
 }
 
@@ -183,7 +181,7 @@ pub(crate) async fn index_for_vault(ctx: &VaultContext) -> laravel::Result<Page>
 }
 
 pub async fn store(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     Valid(input): Valid<StoreAutomationRunInput>,
 ) -> laravel::Result<Redirect> {
     let name = input.name.trim();
@@ -191,7 +189,6 @@ pub async fn store(
         invalid!(name => format!("Unsupported automation `{name}`."));
     }
 
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     let outcome = match name {
         "vault:lint" => vault_lint::run(&ctx, AutomationTrigger::Manual).await,
         "inbox:synthesize" => inbox_synthesis::run(&ctx, AutomationTrigger::Manual).await,
@@ -210,5 +207,5 @@ pub async fn store(
         }
     }
 
-    Ok(redirect!(index))
+    Ok(Redirect::to(format!("/v/{}/automations", ctx.slug())))
 }

@@ -16,6 +16,7 @@ import { useEffect, useMemo, useState } from 'react';
 import type { FormEvent } from 'react';
 
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault } from '../../lib/vaultRoutes';
 import type { CreatedOAuthClient, IntegrationsIndexProps, SharedProps } from '../../types';
 
 function CopyButton({ text, label = 'Copy' }: { text: string; label?: string }) {
@@ -56,6 +57,7 @@ export default function IntegrationsIndex({
     mcp_endpoint,
     capture_endpoint,
     web_clip_endpoint,
+    daily_harvest_endpoint,
     telegram_webhook_endpoint,
     oauth_metadata_url,
     oauth_allow_dcr,
@@ -63,6 +65,7 @@ export default function IntegrationsIndex({
     tools,
 }: IntegrationsIndexProps) {
     const page = usePage<SharedProps>();
+    const currentVault = useCurrentVault();
     const rawCreatedOAuth = page.flash?.created_oauth_client;
     const createdOAuthClient = isCreatedOAuthClient(rawCreatedOAuth) ? rawCreatedOAuth : null;
 
@@ -108,13 +111,25 @@ export default function IntegrationsIndex({
         return tools.filter((t) => t.name.toLowerCase().includes(q) || t.description.toLowerCase().includes(q));
     }, [tools, toolFilter]);
 
+    const effectiveMcpEndpoint = currentVault ? `${app_url}/api/v/${currentVault.slug}/mcp` : mcp_endpoint;
+    const effectiveOAuthMetadataUrl = currentVault
+        ? `${app_url}/.well-known/oauth-protected-resource/api/v/${currentVault.slug}/mcp`
+        : oauth_metadata_url;
+    const effectiveCaptureEndpoint = currentVault ? `${app_url}/api/v/${currentVault.slug}/captures` : capture_endpoint;
+    const effectiveWebClipEndpoint = currentVault
+        ? `${app_url}/api/v/${currentVault.slug}/web-clips`
+        : web_clip_endpoint;
+    const dailyHarvestEndpoint =
+        daily_harvest_endpoint ??
+        (currentVault ? `${app_url}/api/v/${currentVault.slug}/daily-harvests` : `${app_url}/api/v1/daily-harvests`);
+
     const mcpClientConfig = useMemo(
         () =>
             JSON.stringify(
                 {
                     mcpServers: {
-                        'second-brain': {
-                            url: mcp_endpoint,
+                        [currentVault ? `second-brain-${currentVault.slug}` : 'second-brain']: {
+                            url: effectiveMcpEndpoint,
                             headers: {
                                 Authorization: 'Bearer <YOUR_MCP_TOKEN>',
                             },
@@ -124,16 +139,14 @@ export default function IntegrationsIndex({
                 null,
                 2,
             ),
-        [mcp_endpoint],
+        [effectiveMcpEndpoint, currentVault],
     );
 
     const captureCurlSnippet = useMemo(
         () =>
-            `curl -X POST "${capture_endpoint}" \\\n  -H "Authorization: Bearer <YOUR_CAPTURE_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Quick Idea","text":"Captured from CLI","tags":["inbox"]}'`,
-        [capture_endpoint],
+            `curl -X POST "${effectiveCaptureEndpoint}" \\\n  -H "Authorization: Bearer <YOUR_CAPTURE_TOKEN>" \\\n  -H "Content-Type: application/json" \\\n  -d '{"title":"Quick Idea","text":"Captured from CLI","tags":["inbox"]}'`,
+        [effectiveCaptureEndpoint],
     );
-
-    const dailyHarvestEndpoint = `${app_url}/api/v1/daily-harvests`;
 
     const harvestCurlSnippet = useMemo(
         () =>
@@ -142,10 +155,18 @@ export default function IntegrationsIndex({
     );
 
     const endpoints = [
-        { name: 'MCP Streamable HTTP', url: mcp_endpoint, auth: 'Bearer token (ability: mcp) or OAuth 2.1 + PKCE' },
-        { name: 'OAuth Protected Resource Metadata', url: oauth_metadata_url, auth: 'Public RFC 9728 discovery' },
-        { name: 'Capture Inbox Note', url: capture_endpoint, auth: 'Bearer token (ability: capture)' },
-        { name: 'Web Clipper', url: web_clip_endpoint, auth: 'Bearer token (ability: capture)' },
+        {
+            name: 'MCP Streamable HTTP',
+            url: effectiveMcpEndpoint,
+            auth: 'Bearer token (ability: mcp) or OAuth 2.1 + PKCE',
+        },
+        {
+            name: 'OAuth Protected Resource Metadata',
+            url: effectiveOAuthMetadataUrl,
+            auth: 'Public RFC 9728 discovery',
+        },
+        { name: 'Capture Inbox Note', url: effectiveCaptureEndpoint, auth: 'Bearer token (ability: capture)' },
+        { name: 'Web Clipper', url: effectiveWebClipEndpoint, auth: 'Bearer token (ability: capture)' },
         { name: 'Daily Activity Harvester', url: dailyHarvestEndpoint, auth: 'Bearer token (ability: harvest)' },
         { name: 'Telegram Webhook', url: telegram_webhook_endpoint, auth: 'Header: X-Telegram-Bot-Api-Secret-Token' },
     ];
@@ -399,7 +420,13 @@ export default function IntegrationsIndex({
                         <div className="mb-3 flex items-center justify-between">
                             <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
                                 <Terminal className="h-4 w-4 text-violet-400" />
-                                <span>Daily Harvester API cURL Example (POST /api/v1/daily-harvests)</span>
+                                <span>
+                                    Daily Harvester API cURL Example (POST{' '}
+                                    {currentVault
+                                        ? `/api/v/${currentVault.slug}/daily-harvests`
+                                        : '/api/v1/daily-harvests'}
+                                    )
+                                </span>
                             </h2>
                             <CopyButton text={harvestCurlSnippet} />
                         </div>
@@ -416,7 +443,7 @@ export default function IntegrationsIndex({
                                 Available MCP Tools ({tools.length})
                             </h2>
                             <p className="text-xs text-zinc-500 dark:text-zinc-400">
-                                Tools exposed over POST {mcp_endpoint} for authenticated MCP clients.
+                                Tools exposed over POST {effectiveMcpEndpoint} for authenticated MCP clients.
                             </p>
                         </div>
 

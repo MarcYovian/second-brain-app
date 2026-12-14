@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use app::config::VaultConfig;
 use app::jobs::RebuildIndex;
-use app::models::{ApiToken, Note, NoteTask, TaskStatus, User};
+use app::models::{ApiToken, Note, NoteTask, TaskStatus, User, VaultRecord};
 use app::vault::{Vault, index_full_vault};
 use laravel::model::create;
 use laravel::queue;
@@ -57,18 +57,21 @@ async fn unauthenticated_web_routes_redirect_to_login(app: Application) -> larav
 
     for path in [
         "/",
-        "/notes",
-        "/notes/create",
-        "/graph",
-        "/tasks",
-        "/integrations",
+        "/vaults",
+        "/vaults/create",
+        "/v/personal/dashboard",
+        "/v/personal/notes",
+        "/v/personal/notes/create",
+        "/v/personal/graph",
+        "/v/personal/tasks",
+        "/v/personal/integrations",
         "/api-tokens",
     ] {
         app.get(path).await.assert_redirect_to("/login");
     }
 
-    app.get("/search?q=rust").await.assert_redirect_to("/login");
-    app.post("/notes")
+    app.get("/v/personal/search?q=rust").await.assert_redirect_to("/login");
+    app.post("/v/personal/notes")
         .json(json!({ "path": "02_wiki/x.md", "content": "hi" }))
         .await
         .assert_unauthorized();
@@ -85,7 +88,17 @@ async fn authenticated_user_visiting_login_redirects_home_and_shared_props_exclu
 
     app.get("/login").acting_as(&user).await.assert_redirect_to("/");
 
+    // User with no active vaults redirects from `/` to `/vaults`
+    app.get("/").acting_as(&user).await.assert_redirect_to("/vaults");
+
+    // Once a vault exists, `/` redirects to `/v/{default_slug}/dashboard` and shares `vaults` + `currentVault`
+    let _ctx = app::testing::vault_context().await?;
     app.get("/")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/v/personal/dashboard");
+
+    app.get("/v/personal/dashboard")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -95,8 +108,20 @@ async fn authenticated_user_visiting_login_redirects_home_and_shared_props_exclu
         .equals("auth.user.id", user.id)
         .equals("auth.user.name", user.name.clone())
         .equals("auth.user.email", user.email.clone())
+        .has_count("vaults", 1)
+        .equals("currentVault.slug", "personal")
         .missing("auth.user.password")
         .missing("auth.user.remember_token");
+
+    // Global `/vaults` has `vaults` shared prop and `currentVault: null`
+    app.get("/vaults")
+        .acting_as(&user)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Vaults/Index")
+        .has_count("vaults", 1)
+        .equals("currentVault", json!(null));
 
     Ok(())
 }
@@ -104,10 +129,20 @@ async fn authenticated_user_visiting_login_redirects_home_and_shared_props_exclu
 #[laravel::test(app = isolated_vault_app)]
 async fn dashboard_and_graph_and_integrations_render_expected_props(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    seed_sample_vault(&vault).await?;
     let user = User::factory().create().await?;
+    seed_sample_vault(&vault).await?;
 
-    app.get("/")
+    // Legacy GET redirects preserve query strings
+    app.get("/notes?folder=02_wiki&tag=rust")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/v/personal/notes?folder=02_wiki&tag=rust");
+    app.get("/graph")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/v/personal/graph");
+
+    app.get("/v/personal/dashboard")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -124,7 +159,7 @@ async fn dashboard_and_graph_and_integrations_render_expected_props(app: Applica
         .has_count("upcoming_tasks", 2)
         .has_count("folders", 2);
 
-    app.get("/graph")
+    app.get("/v/personal/graph")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -135,7 +170,7 @@ async fn dashboard_and_graph_and_integrations_render_expected_props(app: Applica
         .equals("broken_links_count", 1)
         .has_count("folders", 2);
 
-    app.get("/integrations")
+    app.get("/v/personal/integrations")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -145,6 +180,7 @@ async fn dashboard_and_graph_and_integrations_render_expected_props(app: Applica
         .has("mcp_endpoint")
         .has("capture_endpoint")
         .has("web_clip_endpoint")
+        .has("daily_harvest_endpoint")
         .has("telegram_webhook_endpoint")
         .has("tools");
 
@@ -154,11 +190,11 @@ async fn dashboard_and_graph_and_integrations_render_expected_props(app: Applica
 #[laravel::test(app = isolated_vault_app)]
 async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    seed_sample_vault(&vault).await?;
     let user = User::factory().create().await?;
+    seed_sample_vault(&vault).await?;
 
     // Index + filter by folder/tag/q
-    app.get("/notes?folder=02_wiki&tag=rust&q=Ownership")
+    app.get("/v/personal/notes?folder=02_wiki&tag=rust&q=Ownership")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -170,7 +206,7 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
         .has("tags");
 
     // Create page
-    app.get("/notes/create?folder=02_wiki")
+    app.get("/v/personal/notes/create?folder=02_wiki")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -180,24 +216,24 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
         .has("folders");
 
     // Path traversal rejected as validation error
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .form([("path", "../escape.md"), ("title", "Bad"), ("content", "nope")])
         .await
         .assert_redirect_back_with_errors(&["path"]);
 
     // Duplicate path rejected as validation error
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .form([("path", "02_wiki/rust-notes"), ("title", "Dup"), ("content", "dup")])
         .await
         .assert_redirect_back_with_errors(&["path"]);
 
-    // Store valid note (auto-adds .md, indexes synchronously, flashes toast, redirects to /notes/{id})
+    // Store valid note (auto-adds .md, indexes synchronously, flashes toast, redirects to /v/personal/notes/{id})
     let created = app
-        .post("/notes")
+        .post("/v/personal/notes")
         .acting_as(&user)
         .form([
             ("path", "02_wiki/new-topic"),
@@ -225,7 +261,7 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
         .has_flash("toast");
 
     // Edit page
-    app.get(format!("/notes/{}/edit", new_note.id))
+    app.get(format!("/v/personal/notes/{}/edit", new_note.id))
         .acting_as(&user)
         .await
         .assert_ok()
@@ -236,7 +272,7 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
 
     // Update note
     let updated = app
-        .put(format!("/notes/{}", new_note.id))
+        .put(format!("/v/personal/notes/{}", new_note.id))
         .acting_as(&user)
         .form([(
             "content",
@@ -256,7 +292,7 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
 
     // Delete note (moves to trash on disk and removes DB row)
     let deleted = app
-        .delete(format!("/notes/{}", new_note.id))
+        .delete(format!("/v/personal/notes/{}", new_note.id))
         .acting_as(&user)
         .follow_redirects()
         .await;
@@ -282,10 +318,10 @@ async fn notes_crud_validation_and_filtering_work_end_to_end(app: Application) -
 #[laravel::test(app = isolated_vault_app)]
 async fn tasks_index_and_toggle_and_search_work(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    seed_sample_vault(&vault).await?;
     let user = User::factory().create().await?;
+    seed_sample_vault(&vault).await?;
 
-    app.get("/tasks?priority=high")
+    app.get("/v/personal/tasks?priority=high")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -301,12 +337,12 @@ async fn tasks_index_and_toggle_and_search_work(app: Application) -> laravel::Re
         .expect("todo task exists");
 
     let toggled = app
-        .put(format!("/tasks/{}", task.id))
+        .put(format!("/v/personal/tasks/{}", task.id))
         .acting_as(&user)
-        .from("/tasks")
+        .from("/v/personal/tasks")
         .form([("status", "done")])
         .await;
-    toggled.assert_redirect_to("/tasks");
+    toggled.assert_redirect_to("/v/personal/tasks");
 
     let refreshed_task = NoteTask::query()
         .filter(NoteTask::note_id.eq(task.note_id) & NoteTask::line.eq(task.line))
@@ -318,14 +354,20 @@ async fn tasks_index_and_toggle_and_search_work(app: Application) -> laravel::Re
     assert!(raw.contains("- [x] Triage capture"));
 
     // Search JSON endpoint
-    let search_res = app.get("/search?q=Ownership&mode=text&limit=10").acting_as(&user).await;
+    let search_res = app
+        .get("/v/personal/search?q=Ownership&mode=text&limit=10")
+        .acting_as(&user)
+        .await;
     search_res.assert_ok();
     let payload = search_res.json();
     assert_eq!(payload["query"], "Ownership");
     assert_eq!(payload["mode"], "text");
     assert!(!payload["results"].as_array().expect("results array").is_empty());
 
-    let hybrid_res = app.get("/search?q=borrowing&mode=hybrid").acting_as(&user).await;
+    let hybrid_res = app
+        .get("/v/personal/search?q=borrowing&mode=hybrid")
+        .acting_as(&user)
+        .await;
     hybrid_res.assert_ok();
     assert_eq!(hybrid_res.json()["mode"], "hybrid");
 
@@ -422,12 +464,13 @@ async fn api_tokens_lifecycle_enforces_ownership_and_hides_hashes(app: Applicati
 async fn vault_syncs_and_index_rebuilds_flash_toast_and_redirect_back(app: Application) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     // Vault sync when temp vault is not a git repo must NOT 500; flashes informative toast and redirects back.
     let sync_res = app
-        .post("/vault-syncs")
+        .post("/v/personal/vault-syncs")
         .acting_as(&user)
-        .from("/")
+        .from("/v/personal/dashboard")
         .follow_redirects()
         .await;
     sync_res
@@ -439,9 +482,9 @@ async fn vault_syncs_and_index_rebuilds_flash_toast_and_redirect_back(app: Appli
     // Index rebuild dispatches RebuildIndex job, flashes toast, redirects back.
     let queue = queue::fake();
     let rebuild_res = app
-        .post("/index-rebuilds")
+        .post("/v/personal/index-rebuilds")
         .acting_as(&user)
-        .from("/notes")
+        .from("/v/personal/notes")
         .follow_redirects()
         .await;
     rebuild_res
@@ -451,6 +494,132 @@ async fn vault_syncs_and_index_rebuilds_flash_toast_and_redirect_back(app: Appli
         .has_flash("toast");
 
     queue.assert_pushed_where::<RebuildIndex>(|job| !job.force);
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn vaults_web_crud_provisioning_and_archiving_enforce_ownership(app: Application) -> laravel::Result<()> {
+    let (_vault, _guard) = test_vault();
+    let owner = User::factory().create().await?;
+    let other_user = User::factory().create().await?;
+    let personal_ctx = app::testing::vault_context().await?;
+
+    // Create page renders Vaults/Create
+    app.get("/vaults/create")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Vaults/Create")
+        .has("app_url");
+
+    // Reserved slug rejected
+    app.post("/vaults")
+        .acting_as(&owner)
+        .from("/vaults/create")
+        .json(json!({
+            "name": "API",
+            "slug": "api",
+            "kind": "work",
+            "is_default": false,
+            "notify_telegram": false
+        }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["slug"]);
+
+    // Create new work vault via provision_vault (no filesystem path accepted from client)
+    let created = app
+        .post("/vaults")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Kantor Utama",
+            "slug": "kantor-utama",
+            "kind": "work",
+            "is_default": false,
+            "notify_telegram": true
+        }))
+        .follow_redirects()
+        .await;
+
+    created
+        .assert_ok()
+        .assert_inertia()
+        .component("Vaults/Index")
+        .has_count("vaults", 2)
+        .has_flash("toast");
+
+    let kantor = VaultRecord::find_by_slug("kantor-utama")
+        .await?
+        .expect("kantor-utama provisioned");
+    assert_eq!(kantor.root_path, "kantor-utama");
+    assert_eq!(kantor.kind, "work");
+    assert!(kantor.notify_telegram);
+    assert!(!kantor.is_default);
+
+    // Other user cannot access owner's vault routes or edit/archive it -> 404
+    app.get("/v/kantor-utama/dashboard")
+        .acting_as(&other_user)
+        .await
+        .assert_not_found();
+    app.put(format!("/vaults/{}", kantor.id))
+        .acting_as(&other_user)
+        .json(json!({ "name": "Hijack", "is_default": false, "notify_telegram": false }))
+        .await
+        .assert_not_found();
+    app.delete(format!("/vaults/{}", kantor.id))
+        .acting_as(&other_user)
+        .await
+        .assert_not_found();
+
+    // Update display name and make kantor-utama default
+    app.put(format!("/vaults/{}", kantor.id))
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Kantor Baru",
+            "is_default": true,
+            "notify_telegram": false
+        }))
+        .await
+        .assert_redirect_to("/vaults");
+
+    let kantor_updated = VaultRecord::find_or_fail(kantor.id).await?;
+    let personal_updated = VaultRecord::find_or_fail(personal_ctx.id()).await?;
+    assert_eq!(kantor_updated.name, "Kantor Baru");
+    assert!(kantor_updated.is_default);
+    assert!(!kantor_updated.notify_telegram);
+    assert!(!personal_updated.is_default);
+
+    // Root `/` now redirects to `/v/kantor-utama/dashboard`
+    app.get("/")
+        .acting_as(&owner)
+        .await
+        .assert_redirect_to("/v/kantor-utama/dashboard");
+
+    // Cannot archive the default vault
+    app.delete(format!("/vaults/{}", kantor.id))
+        .acting_as(&owner)
+        .from("/vaults")
+        .await
+        .assert_redirect_back_with_errors(&["vault"]);
+
+    // Can archive non-default vault (`personal`), preserving data while blocking web access (404)
+    app.delete(format!("/vaults/{}", personal_ctx.id()))
+        .acting_as(&owner)
+        .follow_redirects()
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Vaults/Index")
+        .has_count("vaults", 1)
+        .has_count("archived_vaults", 1)
+        .has_flash("toast");
+
+    app.get("/v/personal/dashboard")
+        .acting_as(&owner)
+        .await
+        .assert_not_found();
 
     Ok(())
 }

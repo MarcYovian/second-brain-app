@@ -1,12 +1,11 @@
 use laravel::auth::Authenticated;
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::time::Timestamp;
 use laravel::time::civil::Date;
 use serde::Serialize;
 
-use crate::config::VaultConfig;
 use crate::http::handlers::tags_from_json;
 use crate::models::{ApiToken, Note, NoteLink, NoteTask, TaskPriority, TaskStatus, User};
 use crate::vault::{VaultContext, scope};
@@ -53,13 +52,16 @@ struct FolderCount {
     count: usize,
 }
 
-#[laravel::auth::page(home)]
 pub async fn show(
     Authenticated(user): Authenticated<User>,
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
 ) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     show_for_vault(&user, &ctx).await
+}
+
+#[laravel::auth::page(home)]
+pub async fn redirect_home(Authenticated(user): Authenticated<User>) -> laravel::Result<laravel::http::Redirect> {
+    crate::http::handlers::vaults::redirect_to_default_vault_path(&user, "/dashboard").await
 }
 
 pub(crate) async fn show_for_vault(user: &User, ctx: &VaultContext) -> laravel::Result<Page> {

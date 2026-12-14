@@ -5,11 +5,13 @@ import type { FormEvent } from 'react';
 
 import MarkdownView from '../../components/MarkdownView';
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { NotesCreateProps } from '../../types';
 
 type ViewMode = 'write' | 'split' | 'preview';
 
 export default function NotesCreate({ folders, default_folder }: NotesCreateProps) {
+    const currentVault = useCurrentVault();
     const initialFolder = default_folder || folders[0] || '00_raw/inbox';
     const [selectedFolder, setSelectedFolder] = useState(initialFolder);
     const [viewMode, setViewMode] = useState<ViewMode>('split');
@@ -27,7 +29,7 @@ export default function NotesCreate({ folders, default_folder }: NotesCreateProp
     }
 
     function submitNote() {
-        post('/notes');
+        post(vaultPath('/notes', currentVault));
     }
 
     function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -40,13 +42,13 @@ export default function NotesCreate({ folders, default_folder }: NotesCreateProp
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
                 event.preventDefault();
                 if (!processing) {
-                    post('/notes');
+                    post(vaultPath('/notes', currentVault));
                 }
             }
         }
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [processing, post]);
+    }, [processing, post, currentVault]);
 
     return (
         <AppLayout>
@@ -56,7 +58,7 @@ export default function NotesCreate({ folders, default_folder }: NotesCreateProp
                 <header className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <Link
-                            href="/notes"
+                            href={vaultPath('/notes', currentVault)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
                         >
                             <ArrowLeft className="h-3.5 w-3.5" />

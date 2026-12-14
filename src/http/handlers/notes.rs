@@ -1,6 +1,6 @@
 use std::collections::BTreeSet;
 
-use laravel::config::Section;
+use laravel::axum::Extension;
 use laravel::db;
 use laravel::inertia::{self, Page, props};
 use laravel::prelude::*;
@@ -10,7 +10,6 @@ use laravel::validation::invalid;
 use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value as YamlValue};
 
-use crate::config::VaultConfig;
 use crate::http::handlers::{escape_like_pattern, tag_filter_condition, tags_from_json};
 use crate::models::{Note, NoteLink, NoteTask, TaskPriority, TaskStatus};
 use crate::vault::{
@@ -119,8 +118,10 @@ struct NoteMapItem {
     title: String,
 }
 
-pub async fn index(vault_config: Section<VaultConfig>, Query(filters): Query<NotesFilter>) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn index(
+    Extension(ctx): Extension<VaultContext>,
+    Query(filters): Query<NotesFilter>,
+) -> laravel::Result<Page> {
     index_for_vault(&ctx, filters).await
 }
 
@@ -217,8 +218,10 @@ pub(crate) async fn index_for_vault(ctx: &VaultContext, filters: NotesFilter) ->
     ))
 }
 
-pub async fn create(vault_config: Section<VaultConfig>, Query(query): Query<CreateNoteQuery>) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn create(
+    Extension(ctx): Extension<VaultContext>,
+    Query(query): Query<CreateNoteQuery>,
+) -> laravel::Result<Page> {
     let existing = crate::http::handlers::distinct_note_folders(&ctx).await?;
     let mut folder_set: BTreeSet<String> = DEFAULT_FOLDERS.iter().map(|s| (*s).to_string()).collect();
     folder_set.extend(existing);
@@ -236,7 +239,7 @@ pub async fn create(vault_config: Section<VaultConfig>, Query(query): Query<Crea
 }
 
 pub async fn store(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     Valid(input): Valid<StoreNoteInput>,
 ) -> laravel::Result<Redirect> {
     let trimmed_path = input.path.trim();
@@ -265,7 +268,6 @@ pub async fn store(
         invalid!(path => "Cannot create notes inside the trash directory.");
     }
 
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     let vault = ctx.fs();
     if let Err(err) = vault.resolve(vault_path.as_str()) {
         invalid!(path => err.to_string());
@@ -298,11 +300,10 @@ pub async fn store(
     };
 
     inertia::flash("toast", "Note created.")?;
-    Ok(redirect!(show, note_id))
+    Ok(Redirect::to(format!("/v/{}/notes/{note_id}", ctx.slug())))
 }
 
-pub async fn show(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn show(Extension(ctx): Extension<VaultContext>, note: Note) -> laravel::Result<Page> {
     show_for_vault(&ctx, note).await
 }
 
@@ -400,8 +401,7 @@ pub(crate) async fn show_for_vault(ctx: &VaultContext, note: Note) -> laravel::R
     ))
 }
 
-pub async fn edit(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Page> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn edit(Extension(ctx): Extension<VaultContext>, note: Note) -> laravel::Result<Page> {
     edit_for_vault(&ctx, note).await
 }
 
@@ -430,11 +430,10 @@ pub(crate) async fn edit_for_vault(ctx: &VaultContext, note: Note) -> laravel::R
 }
 
 pub async fn update(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     note: Note,
     Valid(input): Valid<UpdateNoteInput>,
 ) -> laravel::Result<Redirect> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
     update_for_vault(&ctx, note, input).await
 }
 
@@ -457,11 +456,10 @@ pub(crate) async fn update_for_vault(
     index_single_note(ctx, &note.path, true).await?;
 
     inertia::flash("toast", "Note saved.")?;
-    Ok(redirect!(show, &note))
+    Ok(Redirect::to(format!("/v/{}/notes/{}", ctx.slug(), note.id)))
 }
 
-pub async fn destroy(vault_config: Section<VaultConfig>, note: Note) -> laravel::Result<Redirect> {
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+pub async fn destroy(Extension(ctx): Extension<VaultContext>, note: Note) -> laravel::Result<Redirect> {
     destroy_for_vault(&ctx, note).await
 }
 
@@ -479,7 +477,7 @@ pub(crate) async fn destroy_for_vault(ctx: &VaultContext, note: Note) -> laravel
     remove_note(ctx, &note.path).await?;
 
     inertia::flash("toast", "Note moved to trash.")?;
-    Ok(redirect!(index))
+    Ok(Redirect::to(format!("/v/{}/notes", ctx.slug())))
 }
 
 fn to_note_detail(note: Note) -> NoteDetail {

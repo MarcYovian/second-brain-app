@@ -2,6 +2,7 @@ import { Link, router } from '@inertiajs/react';
 import { ArrowLeft, ArrowRight, Calendar, FileText } from 'lucide-react';
 import { useState } from 'react';
 
+import { useCurrentVault, vaultPath } from '../lib/vaultRoutes';
 import type { BoardTask, TaskPriority, TaskStatus } from '../types';
 
 interface KanbanBoardProps {
@@ -38,6 +39,7 @@ function priorityClass(priority: TaskPriority): string {
 }
 
 export default function KanbanBoard({ tasks }: KanbanBoardProps) {
+    const currentVault = useCurrentVault();
     const [draggedTaskId, setDraggedTaskId] = useState<number | null>(null);
     const [dropTarget, setDropTarget] = useState<TaskStatus | null>(null);
     const [updatingId, setUpdatingId] = useState<number | null>(null);
@@ -45,7 +47,7 @@ export default function KanbanBoard({ tasks }: KanbanBoardProps) {
     function moveTask(taskId: number, status: TaskStatus) {
         setUpdatingId(taskId);
         router.put(
-            `/tasks/${taskId}`,
+            vaultPath(`/tasks/${taskId}`, currentVault),
             { status },
             {
                 preserveScroll: true,
@@ -154,7 +156,7 @@ export default function KanbanBoard({ tasks }: KanbanBoardProps) {
 
                                             <div className="mt-3 flex items-center justify-between gap-2 border-t border-zinc-100 pt-2 dark:border-zinc-900">
                                                 <Link
-                                                    href={`/notes/${task.note_id}`}
+                                                    href={vaultPath(`/notes/${task.note_id}`, currentVault)}
                                                     className="inline-flex min-w-0 items-center gap-1 text-[11px] text-zinc-500 hover:text-violet-600 dark:text-zinc-400 dark:hover:text-violet-400"
                                                     title={`${task.note_path}:${task.line}`}
                                                 >
