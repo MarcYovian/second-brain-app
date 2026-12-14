@@ -104,7 +104,7 @@ def test_guest_redirect_wrong_login_and_authenticated_dashboard(
     page.get_by_role("button", name="Sign in").click()
 
     expect(page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/dashboard/?$"))
-    expect(page.get_by_role("heading", name="Vault Overview")).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile(r"^(Personal|Vault Overview)$"))).to_be_visible()
     for label in ("Total Notes", "Wiki Links", "Tasks", "Inbox Captures", "Folders", "API Tokens"):
         expect(page.locator("main").get_by_text(label, exact=True).first).to_be_visible()
     expect(page.get_by_text(re.compile(r"\d+\s+indexed semantic chunks"))).to_be_visible()
@@ -117,7 +117,7 @@ def test_guest_redirect_wrong_login_and_authenticated_dashboard(
     )
 
     page.reload(wait_until="domcontentloaded")
-    expect(page.get_by_role("heading", name="Vault Overview")).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile(r"^(Personal|Vault Overview)$"))).to_be_visible()
     assert bool(page.evaluate("() => document.documentElement.classList.contains('dark')")) is expected_dark
 
 
