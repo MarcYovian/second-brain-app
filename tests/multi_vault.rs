@@ -393,6 +393,55 @@ async fn data_isolation_and_web_idor_and_composite_fk_constraints_hold(app: Appl
         .await
         .assert_not_found();
 
+    // 4b. Web HTTP isolation for Dashboard, Tasks, Graph, and Task IDOR across vaults
+    let task_b = scope::tasks(&ctx_b).first().await?.expect("kantor task");
+    app.put(format!("/v/personal/tasks/{}", task_b.id))
+        .acting_as(&user)
+        .json(json!({ "status": "done" }))
+        .await
+        .assert_not_found();
+
+    let dash_a = app.get("/v/personal/dashboard").acting_as(&user).await;
+    dash_a
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard/Show")
+        .equals("currentVault.slug", "personal");
+    let dash_a_body = dash_a.text();
+    assert!(dash_a_body.contains("Personal Shared"));
+    assert!(!dash_a_body.contains("Kantor Shared"));
+    assert!(!dash_a_body.contains("Kantor task"));
+
+    let dash_b = app.get("/v/kantor/dashboard").acting_as(&user).await;
+    dash_b
+        .assert_ok()
+        .assert_inertia()
+        .component("Dashboard/Show")
+        .equals("currentVault.slug", "kantor");
+    let dash_b_body = dash_b.text();
+    assert!(dash_b_body.contains("Kantor Shared"));
+    assert!(dash_b_body.contains("Kantor task"));
+    assert!(!dash_b_body.contains("Personal Shared"));
+    assert!(!dash_b_body.contains("Personal task"));
+
+    let tasks_a_body = app.get("/v/personal/tasks").acting_as(&user).await.assert_ok().text();
+    assert!(tasks_a_body.contains("Personal task"));
+    assert!(!tasks_a_body.contains("Kantor task"));
+
+    let tasks_b_body = app.get("/v/kantor/tasks").acting_as(&user).await.assert_ok().text();
+    assert!(tasks_b_body.contains("Kantor task"));
+    assert!(!tasks_b_body.contains("Personal task"));
+
+    let graph_a_body = app.get("/v/personal/graph").acting_as(&user).await.assert_ok().text();
+    assert!(graph_a_body.contains("Personal Shared"));
+    assert!(!graph_a_body.contains("Kantor Shared"));
+    assert!(!graph_a_body.contains("Kantor Target"));
+
+    let graph_b_body = app.get("/v/kantor/graph").acting_as(&user).await.assert_ok().text();
+    assert!(graph_b_body.contains("Kantor Shared"));
+    assert!(graph_b_body.contains("Kantor Target"));
+    assert!(!graph_b_body.contains("Personal Shared"));
+
     // Token grant pivot helper works
     let (_plain, hash) = ApiToken::generate_token();
     let token = create!(ApiToken {
@@ -443,6 +492,130 @@ async fn vault_record_open_fs_rejects_traversal_absolute_and_symlink_escapes(_ap
             "open_fs must reject bad root_path `{bad_root}`"
         );
     }
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn nested_vault_roots_are_rejected_by_adopt_and_provision(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    let _parent = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Parent Vault",
+            slug: Some("parent"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let nested_dir = cfg.vaults_root.join("parent/nested");
+    std::fs::create_dir_all(&nested_dir)?;
+    app.command("vault:adopt --slug nested --path parent/nested")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("nested");
+
+    let _wrapper = create!(VaultRecord {
+        user_id: user.id,
+        slug: "team-space",
+        name: "Team Space",
+        root_path: "team/space",
+        kind: "work",
+        is_default: false,
+        notify_telegram: false,
+        settings: json!({}),
+    })
+    .await?;
+    let nested_provision = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Team",
+            slug: Some("team"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await;
+    assert!(
+        nested_provision.is_err(),
+        "provision_vault must reject root that nests an existing vault"
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn migration_schema_constraints_and_empty_users_backfill_guard_hold(_app: Application) -> laravel::Result<()> {
+    // 1. Empty-users backfill guard leaves `vaults` empty on fresh migration
+    assert_eq!(VaultRecord::query().count().await?, 0);
+
+    // 2. Partial unique index `vaults_one_default` exists
+    let has_default_idx = db::query!(
+        "SELECT count(*)::bigint FROM pg_indexes WHERE tablename = 'vaults' AND indexname = 'vaults_one_default'"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(has_default_idx, Some(1));
+
+    // 3. `vault_id` is NOT NULL on all 7 scoped tables and nullable on `automation_runs`
+    for table_name in [
+        "notes",
+        "note_chunks",
+        "note_links",
+        "note_tasks",
+        "inbox_items",
+        "oauth_auth_codes",
+        "oauth_refresh_tokens",
+    ] {
+        let nullable = db::query!(
+            "SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = {table_name} AND column_name = 'vault_id'"
+        )
+        .scalar::<String>()
+        .await?;
+        assert_eq!(
+            nullable.as_deref(),
+            Some("NO"),
+            "{table_name}.vault_id must be NOT NULL"
+        );
+    }
+
+    let runs_nullable = db::query!(
+        "SELECT is_nullable FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'automation_runs' AND column_name = 'vault_id'"
+    )
+    .scalar::<String>()
+    .await?;
+    assert_eq!(
+        runs_nullable.as_deref(),
+        Some("YES"),
+        "automation_runs.vault_id must stay nullable"
+    );
+
+    // 4. Composite FKs reference `notes(vault_id, id)`
+    let composite_fk_count = db::query!(
+        "SELECT count(*)::bigint
+         FROM pg_constraint c
+         JOIN pg_class src ON src.oid = c.conrelid
+         JOIN pg_class dst ON dst.oid = c.confrelid
+         WHERE c.contype = 'f'
+           AND dst.relname = 'notes'
+           AND array_length(c.conkey, 1) = 2
+           AND src.relname IN ('note_chunks', 'note_links', 'note_tasks', 'inbox_items')"
+    )
+    .scalar::<i64>()
+    .await?;
+    assert_eq!(
+        composite_fk_count,
+        Some(5),
+        "expected 5 composite FKs referencing notes(vault_id, id)"
+    );
 
     Ok(())
 }
