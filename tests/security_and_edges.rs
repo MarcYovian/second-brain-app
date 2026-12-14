@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, AutomationRun, Note, NoteChunk, NoteLink, NoteTask, TaskStatus, User};
+use app::models::{ApiToken, ApiTokenVault, AutomationRun, Note, NoteChunk, NoteLink, NoteTask, TaskStatus, User};
 use app::vault::{DEFAULT_MAX_CHUNK_CHARS, Vault, index_full_vault};
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -56,6 +56,7 @@ async fn create_token_with_expiry(
     abilities: Value,
     expires_at: Option<laravel::time::Timestamp>,
 ) -> laravel::Result<(String, ApiToken)> {
+    let ctx = app::testing::vault_context().await?;
     let (plain, hash) = ApiToken::generate_token();
     let model = match expires_at {
         Some(exp) => {
@@ -78,6 +79,7 @@ async fn create_token_with_expiry(
             .await?
         }
     };
+    ApiTokenVault::grant(model.id, ctx.id(), None).await?;
     Ok((plain, model))
 }
 

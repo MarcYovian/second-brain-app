@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, AutomationRun, AutomationStatus, AutomationTrigger, User};
+use app::models::{ApiToken, ApiTokenVault, AutomationRun, AutomationStatus, AutomationTrigger, User};
 use app::vault::{Vault, index_full_vault};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -39,24 +39,27 @@ fn test_vault() -> (Vault, VaultGuard) {
 async fn daily_harvest_api_enforces_harvest_ability_and_deduplicates(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
 
     let (capture_plain, capture_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let capture_token = create!(ApiToken {
         user_id: user.id,
         name: "capture-only",
         token_hash: &capture_hash,
         abilities: json!(["capture"]),
     })
     .await?;
+    ApiTokenVault::grant(capture_token.id, ctx.id(), None).await?;
 
     let (harvest_plain, harvest_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let harvest_token = create!(ApiToken {
         user_id: user.id,
         name: "harvest-agent",
         token_hash: &harvest_hash,
         abilities: json!(["harvest"]),
     })
     .await?;
+    ApiTokenVault::grant(harvest_token.id, ctx.id(), None).await?;
 
     let payload = json!({
         "date": "2026-12-13",

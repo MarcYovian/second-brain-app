@@ -337,21 +337,31 @@ async fn api_tokens_lifecycle_enforces_ownership_and_hides_hashes(app: Applicati
     let (_vault, _guard) = test_vault();
     let owner = User::factory().create().await?;
     let other_user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
 
     // Reject empty or unknown abilities
     app.post("/api-tokens")
         .acting_as(&owner)
         .from("/api-tokens")
-        .json(json!({ "name": "bad", "abilities": ["admin"] }))
+        .json(json!({ "name": "bad", "abilities": ["admin"], "vault_ids": [ctx.id()] }))
         .await
         .assert_unprocessable()
         .assert_invalid(&["abilities"]);
+
+    // Reject missing vault_ids
+    app.post("/api-tokens")
+        .acting_as(&owner)
+        .from("/api-tokens")
+        .json(json!({ "name": "no-vault", "abilities": ["mcp"], "vault_ids": [] }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["vault_ids"]);
 
     // Create token -> flashes created_token once and redirects to /api-tokens
     let created = app
         .post("/api-tokens")
         .acting_as(&owner)
-        .json(json!({ "name": "Desktop MCP", "abilities": ["mcp", "capture"] }))
+        .json(json!({ "name": "Desktop MCP", "abilities": ["mcp", "capture"], "vault_ids": [ctx.id()] }))
         .follow_redirects()
         .await;
 

@@ -4,7 +4,7 @@ use std::process::Command;
 
 use app::config::VaultConfig;
 use app::jobs::RebuildIndex;
-use app::models::{ApiToken, User};
+use app::models::{ApiToken, ApiTokenVault, User};
 use app::vault::{Vault, VaultError};
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -39,14 +39,16 @@ fn test_vault() -> (Vault, VaultGuard) {
 }
 
 async fn create_token(user: &User, name: &str, abilities: Value) -> laravel::Result<String> {
+    let ctx = app::testing::vault_context().await?;
     let (plain, hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let token = create!(ApiToken {
         user_id: user.id,
         name,
         token_hash: &hash,
         abilities,
     })
     .await?;
+    ApiTokenVault::grant(token.id, ctx.id(), None).await?;
     Ok(plain)
 }
 
@@ -154,7 +156,13 @@ async fn mcp_auth_protocol_and_tool_list_contract(app: Application) -> laravel::
     .await;
     assert_eq!(init_res["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(init_res["result"]["capabilities"]["tools"]["listChanged"], false);
-    assert_eq!(init_res["result"]["serverInfo"]["name"], "second-brain-app");
+    assert_eq!(init_res["result"]["serverInfo"]["name"], "second-brain:personal");
+    assert!(
+        init_res["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Vault: Personal (personal).")
+    );
 
     let fallback_init = mcp_call(
         &app,

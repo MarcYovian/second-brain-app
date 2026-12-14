@@ -4,10 +4,11 @@ use laravel::url;
 use serde_json::{Value, json};
 
 use crate::config::OAuthConfig;
+use crate::http::middleware::is_valid_slug_param;
 
-fn protected_resource_document() -> Value {
+fn protected_resource_document_for(resource_path: &str) -> Value {
     let app_url = url::to("/").trim_end_matches('/').to_string();
-    let mcp_resource = url::to("/api/mcp");
+    let mcp_resource = url::to(resource_path);
 
     json!({
         "resource": mcp_resource,
@@ -19,12 +20,22 @@ fn protected_resource_document() -> Value {
 
 /// Serve RFC 9728 OAuth 2.0 Protected Resource Metadata at `/.well-known/oauth-protected-resource`.
 pub async fn protected_resource() -> Json<Value> {
-    Json(protected_resource_document())
+    Json(protected_resource_document_for("/api/mcp"))
 }
 
 /// Serve RFC 9728 path-specific metadata at `/.well-known/oauth-protected-resource/api/mcp`.
 pub async fn protected_resource_mcp() -> Json<Value> {
-    Json(protected_resource_document())
+    Json(protected_resource_document_for("/api/mcp"))
+}
+
+/// Serve RFC 9728 vault-specific metadata at `/.well-known/oauth-protected-resource/api/v/{slug}/mcp`.
+pub async fn protected_resource_vault_mcp(Params(slug): Params<String>) -> laravel::Result<Json<Value>> {
+    let clean = slug.trim();
+    if !is_valid_slug_param(clean) {
+        return Err(laravel::abort(404));
+    }
+
+    Ok(Json(protected_resource_document_for(&format!("/api/v/{clean}/mcp"))))
 }
 
 /// Serve RFC 8414 OAuth 2.0 Authorization Server Metadata at `/.well-known/oauth-authorization-server`.

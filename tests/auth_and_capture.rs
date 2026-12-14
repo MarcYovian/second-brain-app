@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use app::actions::{capture_telegram, capture_text, capture_web_clip};
 use app::config::VaultConfig;
 use app::jobs::IndexNote;
-use app::models::{ApiToken, User};
+use app::models::{ApiToken, ApiTokenVault, User};
 use app::vault::{Vault, frontmatter_to_json, parse_frontmatter};
 use laravel::hash;
 use laravel::model::create;
@@ -93,6 +93,7 @@ async fn api_token_helpers_check_hashes_abilities_and_expiry(_app: Application) 
 async fn bearer_guard_enforces_header_only_expiry_and_abilities(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
 
     let (capture_plain, capture_hash) = ApiToken::generate_token();
     let capture_token = create!(ApiToken {
@@ -102,16 +103,18 @@ async fn bearer_guard_enforces_header_only_expiry_and_abilities(app: Application
         abilities: json!(["capture"]),
     })
     .await?;
+    ApiTokenVault::grant(capture_token.id, ctx.id(), None).await?;
     assert!(capture_token.last_used_at.is_none());
 
     let (mcp_plain, mcp_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let mcp_token = create!(ApiToken {
         user_id: user.id,
         name: "mcp-only",
         token_hash: &mcp_hash,
         abilities: json!(["mcp"]),
     })
     .await?;
+    ApiTokenVault::grant(mcp_token.id, ctx.id(), None).await?;
 
     let (expired_plain, expired_hash) = ApiToken::generate_token();
     create!(ApiToken {
@@ -235,6 +238,7 @@ async fn telegram_webhook_rejects_when_secret_unconfigured(app: Application) -> 
 #[laravel::test(app = telegram_configured_app)]
 async fn telegram_webhook_verifies_secret_allowed_chat_and_captures(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let _ctx = app::testing::vault_context().await?;
 
     // Missing or wrong secret -> 403
     app.post("/api/v1/webhooks/telegram")
@@ -388,6 +392,10 @@ async fn console_user_and_token_create_commands_work(app: Application) -> larave
     assert_eq!(stored.user_id, user.id);
     assert!(stored.has_ability("mcp"));
     assert!(stored.has_ability("capture"));
+
+    // Grant default vault until `token:create --vault` lands in Wave 2 Stream B.
+    let ctx = app::testing::vault_context().await?;
+    ApiTokenVault::grant(stored.id, ctx.id(), None).await?;
 
     // Verify generated token actually authenticates HTTP capture route
     app.post("/api/v1/captures")

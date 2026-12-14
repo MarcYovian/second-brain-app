@@ -3,15 +3,21 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, ApiTokenVault, Note, User, VaultRecord};
+use app::http::handlers::oauth_metadata;
+use app::models::{ApiToken, ApiTokenVault, McpAuditLog, Note, OAuthClient, User, VaultRecord};
 use app::vault::{
     ComplexFilter, ProvisionVaultRequest, RESERVED_SLUGS, complex_search, derive_slug, hybrid_search, index_full_vault,
     index_single_note, provision_vault, remove_note, scope, search_by_tag, simple_search, validate_slug,
 };
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
-use laravel::model::create;
+use laravel::http::StatusCode;
+use laravel::model::{create, update};
+use laravel::prelude::Params;
 use laravel::testing::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
 struct VaultGuard(PathBuf);
@@ -427,6 +433,654 @@ async fn vault_record_open_fs_rejects_traversal_absolute_and_symlink_escapes(_ap
             "open_fs must reject bad root_path `{bad_root}`"
         );
     }
+
+    Ok(())
+}
+
+fn oauth_configured_vault_app() -> Application {
+    let dir = TempDir::new().expect("create temp vault");
+    let root = dir.keep();
+    app::testing::configure()
+        .with_env("APP_URL", "https://brain.example.com")
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("TELEGRAM_WEBHOOK_SECRET", "tg-multi-vault-secret")
+        .with_env("TELEGRAM_ALLOWED_CHAT_ID", "555666")
+        .create()
+}
+
+fn extract_query_param(location: &str, key: &str) -> Option<String> {
+    let (_, query) = location.split_once('?')?;
+    for pair in query.split('&') {
+        if let Some((k, v)) = pair.split_once('=')
+            && k == key
+        {
+            return Some(v.to_string());
+        }
+    }
+    None
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn token_vault_grants_and_per_vault_abilities_enforce_404_isolation(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    let vault_a = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Personal",
+            slug: Some("personal"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: true,
+        },
+        &cfg,
+    )
+    .await?;
+    let vault_b = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Kantor",
+            slug: Some("kantor"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let ctx_a = app::testing::vault_context_for(&vault_a)?;
+    let ctx_b = app::testing::vault_context_for(&vault_b)?;
+    ctx_a.fs().write_atomic(
+        "02_wiki/secret.md",
+        "---\ntitle: Personal Secret\n---\nPersonalOnlyToken111\n",
+        true,
+    )?;
+    ctx_b.fs().write_atomic(
+        "02_wiki/secret.md",
+        "---\ntitle: Kantor Secret\n---\nKantorOnlyToken222\n",
+        true,
+    )?;
+    index_single_note(&ctx_a, "02_wiki/secret.md", true).await?;
+    index_single_note(&ctx_b, "02_wiki/secret.md", true).await?;
+
+    // 1. Token granted ONLY personal (`vault_a`)
+    let (plain_a, hash_a) = ApiToken::generate_token();
+    let token_a = create!(ApiToken {
+        user_id: user.id,
+        name: "personal-only",
+        token_hash: &hash_a,
+        abilities: json!(["mcp", "capture", "harvest"]),
+    })
+    .await?;
+    ApiTokenVault::grant(token_a.id, vault_a.id, None).await?;
+
+    // initialize returns vault-scoped serverInfo.name + instructions
+    let init = app
+        .post("/api/v/personal/mcp")
+        .token(&plain_a)
+        .json(
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }),
+        )
+        .await;
+    init.assert_ok();
+    let init_json: Value = init.json();
+    assert_eq!(init_json["result"]["serverInfo"]["name"], "second-brain:personal");
+    assert_eq!(
+        init_json["result"]["instructions"],
+        "Vault: Personal (personal). All paths are relative to this vault."
+    );
+
+    // tools/call search only returns personal note and records McpAuditLog
+    let search_call = app
+        .post("/api/v/personal/mcp")
+        .token(&plain_a)
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "simple_search", "arguments": { "query": "KantorOnlyToken222" } }
+        }))
+        .await;
+    search_call.assert_ok();
+    let search_text = search_call.json()["result"]["content"][0]["text"]
+        .as_str()
+        .unwrap_or_default()
+        .to_string();
+    assert!(!search_text.contains("KantorOnlyToken222"));
+
+    let audit = McpAuditLog::query()
+        .filter(McpAuditLog::vault_id.eq(vault_a.id) & McpAuditLog::api_token_id.eq(Some(token_a.id)))
+        .first()
+        .await?
+        .expect("McpAuditLog created");
+    assert_eq!(audit.tool, "simple_search");
+    assert!(audit.ok);
+    assert!(audit.error_code.is_none());
+
+    // Token A hitting ungranted vault `kantor` -> 404 (not 403!) across MCP & capture/harvest
+    app.post("/api/v/kantor/mcp")
+        .token(&plain_a)
+        .json(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+    app.post("/api/v/kantor/captures")
+        .token(&plain_a)
+        .json(json!({ "title": "Nope", "text": "Nope" }))
+        .await
+        .assert_not_found();
+    app.post("/api/v/kantor/web-clips")
+        .token(&plain_a)
+        .json(json!({ "url": "https://example.com", "content": "Nope" }))
+        .await
+        .assert_not_found();
+    app.post("/api/v/kantor/daily-harvests")
+        .token(&plain_a)
+        .json(json!({ "items": [{ "source": "git", "text": "Nope" }] }))
+        .await
+        .assert_not_found();
+
+    // Nonexistent and malformed slugs -> 404 (identical to ungranted vault)
+    app.post("/api/v/does-not-exist/mcp")
+        .token(&plain_a)
+        .json(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+    app.post("/api/v/INVALID_SLUG/mcp")
+        .token(&plain_a)
+        .json(json!({ "jsonrpc": "2.0", "id": 5, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+
+    // 2. Token with 0 grants -> 404 on /api/v/{slug}/* and 400 on legacy /api/mcp
+    let (plain_zero, hash_zero) = ApiToken::generate_token();
+    create!(ApiToken {
+        user_id: user.id,
+        name: "zero-grants",
+        token_hash: &hash_zero,
+        abilities: json!(["*"]),
+    })
+    .await?;
+
+    app.post("/api/v/personal/mcp")
+        .token(&plain_zero)
+        .json(json!({ "jsonrpc": "2.0", "id": 6, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+
+    let zero_legacy = app
+        .post("/api/mcp")
+        .token(&plain_zero)
+        .json(json!({ "jsonrpc": "2.0", "id": 7, "method": "ping", "params": {} }))
+        .await;
+    zero_legacy.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(
+        zero_legacy.json()["message"],
+        "Ambiguous vault for token; use /api/v/{slug}/..."
+    );
+
+    // 3. Token with 2 grants & per-vault ability subset (personal: ["mcp"], kantor: ["capture"])
+    let (plain_dual, hash_dual) = ApiToken::generate_token();
+    let token_dual = create!(ApiToken {
+        user_id: user.id,
+        name: "dual-least-priv",
+        token_hash: &hash_dual,
+        abilities: json!(["mcp", "capture", "harvest"]),
+    })
+    .await?;
+    ApiTokenVault::grant(token_dual.id, vault_a.id, Some(json!(["mcp"]))).await?;
+    ApiTokenVault::grant(token_dual.id, vault_b.id, Some(json!(["capture"]))).await?;
+
+    app.post("/api/v/personal/mcp")
+        .token(&plain_dual)
+        .json(json!({ "jsonrpc": "2.0", "id": 8, "method": "ping", "params": {} }))
+        .await
+        .assert_ok();
+    app.post("/api/v/personal/captures")
+        .token(&plain_dual)
+        .json(json!({ "title": "Blocked", "text": "No capture on personal" }))
+        .await
+        .assert_forbidden();
+
+    let _queue = laravel::queue::fake();
+    let kantor_capture = app
+        .post("/api/v/kantor/captures")
+        .token(&plain_dual)
+        .json(json!({ "title": "Kantor Idea", "text": "Captured in kantor" }))
+        .await;
+    kantor_capture.assert_created();
+    let kantor_cap_path = kantor_capture.json()["data"]["path"].as_str().unwrap().to_string();
+    assert!(ctx_b.fs().read_file(&kantor_cap_path).is_ok());
+    assert!(ctx_a.fs().read_file(&kantor_cap_path).is_err());
+
+    // Per-vault daily-harvests requires "harvest" ability and writes/indexes only in target vault
+    let (plain_harvest_b, hash_harvest_b) = ApiToken::generate_token();
+    let token_harvest_b = create!(ApiToken {
+        user_id: user.id,
+        name: "kantor-harvest",
+        token_hash: &hash_harvest_b,
+        abilities: json!(["harvest"]),
+    })
+    .await?;
+    ApiTokenVault::grant(token_harvest_b.id, vault_b.id, None).await?;
+
+    let harvest_ok = app
+        .post("/api/v/kantor/daily-harvests")
+        .token(&plain_harvest_b)
+        .json(json!({
+            "date": "2026-12-14",
+            "items": [{ "source": "git", "text": "Kantor harvest item" }]
+        }))
+        .await;
+    harvest_ok.assert_created();
+    assert!(ctx_b.fs().read_file("03_daily/2026-12-14.md").is_ok());
+    assert!(ctx_a.fs().read_file("03_daily/2026-12-14.md").is_err());
+
+    let kantor_mcp_denied = app
+        .post("/api/v/kantor/mcp")
+        .token(&plain_dual)
+        .json(json!({ "jsonrpc": "2.0", "id": 9, "method": "ping", "params": {} }))
+        .await;
+    kantor_mcp_denied.assert_forbidden().assert_header_contains(
+        "www-authenticate",
+        "/.well-known/oauth-protected-resource/api/v/kantor/mcp",
+    );
+
+    // Dual-grant token on legacy /api/mcp -> 400 ambiguous
+    let dual_legacy = app
+        .post("/api/mcp")
+        .token(&plain_dual)
+        .json(json!({ "jsonrpc": "2.0", "id": 10, "method": "ping", "params": {} }))
+        .await;
+    dual_legacy.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(
+        dual_legacy.json()["message"],
+        "Ambiguous vault for token; use /api/v/{slug}/..."
+    );
+
+    // 4. Archiving kantor returns 404 on /api/v/kantor/* and leaves dual-grant token with 1 active grant
+    let mut kantor_mut = vault_b.clone();
+    let archived_at = laravel::now().timestamp();
+    update!(kantor_mut {
+        archived_at: Some(archived_at),
+    })
+    .await?;
+
+    app.post("/api/v/kantor/captures")
+        .token(&plain_dual)
+        .json(json!({ "title": "After Archive", "text": "Must 404" }))
+        .await
+        .assert_not_found();
+
+    // Now only 1 active grant remains (personal), so legacy /api/mcp resolves personal!
+    app.post("/api/mcp")
+        .token(&plain_dual)
+        .json(json!({ "jsonrpc": "2.0", "id": 11, "method": "ping", "params": {} }))
+        .await
+        .assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = oauth_configured_vault_app)]
+async fn oauth_per_vault_binds_resource_and_blocks_cross_vault_exchange_or_refresh(
+    app: Application,
+) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    let _vault_a = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Personal",
+            slug: Some("personal"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: true,
+        },
+        &cfg,
+    )
+    .await?;
+    let vault_b = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Kantor",
+            slug: Some("kantor"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    // 1. Unauthenticated /api/v/kantor/mcp returns vault-specific resource_metadata in WWW-Authenticate
+    app.post("/api/v/kantor/mcp")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }))
+        .await
+        .assert_unauthorized()
+        .assert_header_contains(
+            "www-authenticate",
+            "https://brain.example.com/.well-known/oauth-protected-resource/api/v/kantor/mcp",
+        );
+
+    // 2. Verify oauth_metadata::protected_resource_vault_mcp returns vault-specific resource
+    let meta_json = oauth_metadata::protected_resource_vault_mcp(Params("kantor".to_string())).await?;
+    assert_eq!(meta_json.0["resource"], "https://brain.example.com/api/v/kantor/mcp");
+
+    let (client_id, secret_pair) = OAuthClient::generate_credentials(true);
+    let (client_secret, secret_hash) = secret_pair.expect("secret");
+    let redirect_uri = "https://claude.ai/api/mcp/auth_callback";
+    create!(OAuthClient {
+        user_id: user.id,
+        name: "Claude Kantor",
+        client_id: &client_id,
+        client_secret_hash: Some(secret_hash.as_str()),
+        redirect_uris: json!([redirect_uri]),
+        is_dynamic: false,
+    })
+    .await?;
+
+    let verifier = "multi-vault-pkce-verifier-string-over-43-characters";
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    let kantor_resource = "https://brain.example.com/api/v/kantor/mcp";
+    let personal_resource = "https://brain.example.com/api/v/personal/mcp";
+
+    // 3. Unknown slug resource in /oauth/authorize redirects with invalid_target
+    let bad_slug_auth = app
+        .get(format!(
+            "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&scope=mcp&code_challenge={challenge}&code_challenge_method=S256&resource=https://brain.example.com/api/v/unknown/mcp"
+        ))
+        .acting_as(&user)
+        .await;
+    bad_slug_auth.assert_redirect();
+    assert_eq!(
+        extract_query_param(bad_slug_auth.header("location").unwrap(), "error").as_deref(),
+        Some("invalid_target")
+    );
+
+    // 4. Consent screen receives vault: { slug, name, kind } prop
+    app.get(format!(
+        "/oauth/authorize?response_type=code&client_id={client_id}&redirect_uri={redirect_uri}&scope=mcp&code_challenge={challenge}&code_challenge_method=S256&resource={kantor_resource}"
+    ))
+    .acting_as(&user)
+    .await
+    .assert_ok()
+    .assert_inertia()
+    .component("OAuth/Authorize")
+    .equals("vault.slug", "kantor")
+    .equals("vault.name", "Kantor")
+    .equals("vault.kind", "work");
+
+    // 5. Approve consent for kantor
+    let approve = app
+        .post("/oauth/authorize")
+        .acting_as(&user)
+        .form([
+            ("client_id", client_id.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("decision", "approve"),
+            ("scope", "mcp"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("resource", kantor_resource),
+        ])
+        .await;
+    approve.assert_redirect();
+    let auth_code = extract_query_param(approve.header("location").unwrap(), "code").expect("code");
+
+    // 6. Exchanging kantor code with personal resource MUST fail with invalid_target
+    let mismatch = app
+        .post("/oauth/token")
+        .form([
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("code", auth_code.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", verifier),
+            ("resource", personal_resource),
+        ])
+        .await;
+    mismatch.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(mismatch.json()["error"], "invalid_target");
+
+    // 7. Valid exchange for kantor creates ApiToken granted ONLY to kantor
+    let token_res = app
+        .post("/oauth/token")
+        .form([
+            ("grant_type", "authorization_code"),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("code", auth_code.as_str()),
+            ("redirect_uri", redirect_uri),
+            ("code_verifier", verifier),
+            ("resource", kantor_resource),
+        ])
+        .await;
+    token_res.assert_ok();
+    let token_json: Value = token_res.json();
+    let access_1 = token_json["access_token"].as_str().unwrap().to_string();
+    let refresh_1 = token_json["refresh_token"].as_str().unwrap().to_string();
+
+    let stored_token = ApiToken::first_where(ApiToken::token_hash.eq(ApiToken::hash_token(&access_1)))
+        .await?
+        .expect("minted token");
+    let granted = stored_token.vaults().await?;
+    assert_eq!(granted.len(), 1);
+    assert_eq!(granted[0].id, vault_b.id);
+
+    // Access token works on kantor, 404 on personal
+    let kantor_init = app
+        .post("/api/v/kantor/mcp")
+        .token(&access_1)
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }))
+        .await;
+    kantor_init.assert_ok();
+    assert_eq!(
+        kantor_init.json()["result"]["serverInfo"]["name"],
+        "second-brain:kantor"
+    );
+
+    app.post("/api/v/personal/mcp")
+        .token(&access_1)
+        .json(json!({ "jsonrpc": "2.0", "id": 2, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+
+    // 8. Refresh token CANNOT switch vault to personal
+    let refresh_mismatch = app
+        .post("/oauth/token")
+        .form([
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("refresh_token", refresh_1.as_str()),
+            ("resource", personal_resource),
+        ])
+        .await;
+    refresh_mismatch.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(refresh_mismatch.json()["error"], "invalid_target");
+
+    // 9. Valid refresh keeps grant pinned exclusively to kantor
+    let refresh_ok = app
+        .post("/oauth/token")
+        .form([
+            ("grant_type", "refresh_token"),
+            ("client_id", client_id.as_str()),
+            ("client_secret", client_secret.as_str()),
+            ("refresh_token", refresh_1.as_str()),
+            ("resource", kantor_resource),
+        ])
+        .await;
+    refresh_ok.assert_ok();
+    let access_2 = refresh_ok.json()["access_token"].as_str().unwrap().to_string();
+
+    app.post("/api/v/kantor/mcp")
+        .token(&access_2)
+        .json(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping", "params": {} }))
+        .await
+        .assert_ok();
+    app.post("/api/v/personal/mcp")
+        .token(&access_2)
+        .json(json!({ "jsonrpc": "2.0", "id": 4, "method": "ping", "params": {} }))
+        .await
+        .assert_not_found();
+
+    Ok(())
+}
+
+#[laravel::test(app = oauth_configured_vault_app)]
+async fn api_tokens_ui_and_telegram_prefix_routing_work_for_multi_vault(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let owner = User::factory().create().await?;
+    let other_user = User::factory().create().await?;
+
+    let personal = provision_vault(
+        ProvisionVaultRequest {
+            user_id: owner.id,
+            name: "Personal",
+            slug: Some("personal"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: true,
+        },
+        &cfg,
+    )
+    .await?;
+    let mut kantor = provision_vault(
+        ProvisionVaultRequest {
+            user_id: owner.id,
+            name: "Kantor",
+            slug: Some("kantor"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    update!(kantor {
+        settings: json!({ "telegram_prefix": "/k" }),
+    })
+    .await?;
+
+    let mut archived_vault = provision_vault(
+        ProvisionVaultRequest {
+            user_id: owner.id,
+            name: "Archived",
+            slug: Some("archived-box"),
+            kind: "freelance",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    let archived_ts = laravel::now().timestamp();
+    update!(archived_vault {
+        archived_at: Some(archived_ts),
+    })
+    .await?;
+
+    let other_vault = provision_vault(
+        ProvisionVaultRequest {
+            user_id: other_user.id,
+            name: "Other User",
+            slug: Some("other-user"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    // 1. ApiTokens/Index rejects archived or foreign vault_ids
+    app.post("/api-tokens")
+        .acting_as(&owner)
+        .json(json!({ "name": "Bad", "abilities": ["mcp"], "vault_ids": [archived_vault.id] }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["vault_ids"]);
+
+    app.post("/api-tokens")
+        .acting_as(&owner)
+        .json(json!({ "name": "Bad", "abilities": ["mcp"], "vault_ids": [other_vault.id] }))
+        .await
+        .assert_unprocessable()
+        .assert_invalid(&["vault_ids"]);
+
+    // 2. Create token with multi-vault grant (`vault_ids`) and verify index props
+    let created = app
+        .post("/api-tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Dual Token",
+            "abilities": ["mcp", "capture"],
+            "vault_ids": [personal.id, kantor.id]
+        }))
+        .follow_redirects()
+        .await;
+    created
+        .assert_ok()
+        .assert_inertia()
+        .component("ApiTokens/Index")
+        .has_count("vaults", 2)
+        .has_count("tokens", 1)
+        .has_count("tokens.0.vaults", 2);
+
+    // Also supports `vault_id` compatibility field
+    app.post("/api-tokens")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Compat Single",
+            "abilities": ["capture"],
+            "vault_id": kantor.id
+        }))
+        .await
+        .assert_redirect();
+
+    // 3. Telegram prefix routing: `/k <text>` -> kantor (prefix stripped), `/keep calm` & plain text -> personal
+    let _queue = laravel::queue::fake();
+    let ctx_personal = app::testing::vault_context_for(&personal)?;
+    let ctx_kantor = app::testing::vault_context_for(&kantor)?;
+
+    let kantor_tg = app
+        .post("/api/v1/webhooks/telegram")
+        .header("X-Telegram-Bot-Api-Secret-Token", "tg-multi-vault-secret")
+        .json(json!({
+            "message": {
+                "message_id": 701,
+                "chat": { "id": 555666 },
+                "text": "/k Review architecture RFC"
+            }
+        }))
+        .await;
+    kantor_tg.assert_created();
+    let kantor_path = kantor_tg.json()["path"].as_str().unwrap().to_string();
+    let kantor_note = ctx_kantor.fs().read_file(&kantor_path)?;
+    assert!(kantor_note.contains("Review architecture RFC"));
+    assert!(!kantor_note.contains("/k "));
+    assert!(ctx_personal.fs().read_file(&kantor_path).is_err());
+
+    let false_prefix_tg = app
+        .post("/api/v1/webhooks/telegram")
+        .header("X-Telegram-Bot-Api-Secret-Token", "tg-multi-vault-secret")
+        .json(json!({
+            "message": {
+                "message_id": 702,
+                "chat": { "id": 555666 },
+                "text": "/keep calm and ship"
+            }
+        }))
+        .await;
+    false_prefix_tg.assert_created();
+    let personal_path = false_prefix_tg.json()["path"].as_str().unwrap().to_string();
+    let personal_note = ctx_personal.fs().read_file(&personal_path)?;
+    assert!(personal_note.contains("/keep calm and ship"));
+    assert!(ctx_kantor.fs().read_file(&personal_path).is_err());
 
     Ok(())
 }

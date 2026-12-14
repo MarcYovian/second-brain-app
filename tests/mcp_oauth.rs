@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, OAuthClient, OAuthRefreshToken, User};
+use app::models::{ApiToken, ApiTokenVault, OAuthClient, OAuthRefreshToken, User};
 use app::vault::{Vault, index_full_vault};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -88,6 +88,7 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 ) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     // Unauthenticated POST /api/mcp returns 401 with RFC 9728 WWW-Authenticate header.
     let res = app
@@ -166,18 +167,20 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 #[laravel::test(app = isolated_vault_app)]
 async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    seed_note(&vault).await?;
     let user = User::factory().create().await?;
+    seed_note(&vault).await?;
 
     // Static Bearer Token backward-compatibility check.
+    let ctx = app::testing::vault_context().await?;
     let (static_plain, static_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let static_token = create!(ApiToken {
         user_id: user.id,
         name: "cli-static",
         token_hash: &static_hash,
         abilities: json!(["mcp"]),
     })
     .await?;
+    ApiTokenVault::grant(static_token.id, ctx.id(), None).await?;
 
     let static_mcp = app
         .post("/api/mcp")
@@ -409,6 +412,7 @@ async fn oauth_security_validations_block_pkce_redirect_secret_and_resource_atta
 ) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     let (client_id, secret_pair) = OAuthClient::generate_credentials(true);
     let (client_secret, secret_hash) = secret_pair.expect("secret");
@@ -509,6 +513,7 @@ async fn oauth_security_validations_block_pkce_redirect_secret_and_resource_atta
 async fn dcr_endpoint_works_when_explicitly_enabled(app: Application) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     let meta = app.get("/.well-known/oauth-authorization-server").await;
     meta.assert_ok();
