@@ -32,6 +32,11 @@ Salin `.env.example` menjadi `.env` di direktori `second-brain-app`, lalu sesuai
 - `TELEGRAM_BOT_TOKEN=<token-bot-telegram>`
 - `TELEGRAM_WEBHOOK_SECRET=<string-acak-rahasiakan>`
 - `TELEGRAM_ALLOWED_CHAT_ID=<chat-id-telegram-anda>`
+- *(Opsional OAuth 2.1 MCP)* `OAUTH_ALLOW_DCR=false`, `OAUTH_ACCESS_TOKEN_TTL_SECS=3600`, `OAUTH_REFRESH_TOKEN_TTL_SECS=2592000`, `OAUTH_AUTH_CODE_TTL_SECS=300`
+
+Catatan domain & proxy:
+- Karena `src/app.rs` mengaktifkan `trust_proxies(["*"])`, header `X-Forwarded-Proto: https` dari Cloudflare Tunnel menjaga URL metadata OAuth dan `WWW-Authenticate` tetap `https://`.
+- Di host produksi, arahkan `SECOND_BRAIN_URL=https://<domain-produksi-anda>` pada env harvester agar cocok dengan proteksi `Host` header dari `APP_URL` (`host_harvester.py` sudah mengirim `User-Agent: second-brain-harvester/1.0` agar lolos Cloudflare Browser Integrity Check).
 
 Pastikan `.env` memiliki permission terbatas (`chmod 600 .env`) dan tidak pernah di-commit ke git.
 
