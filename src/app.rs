@@ -31,7 +31,7 @@ pub fn configure() -> ApplicationBuilder {
             });
         })
         .with_middleware(|middleware, _| {
-            middleware.web(|web| {
+            middleware.trust_proxies(["*"]).web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);
             });

@@ -178,6 +178,7 @@ async fn login_rate_limiting_throttles_per_ip_and_never_flashes_password(app: Ap
 
 #[laravel::test(app = isolated_vault_app)]
 async fn api_rate_limiting_enforces_harvest_and_mcp_buckets_per_user(app: Application) -> laravel::Result<()> {
+    app.freeze_time();
     let (vault, _guard) = test_vault();
     let user_a = User::factory().create().await?;
     let user_b = User::factory().create().await?;
