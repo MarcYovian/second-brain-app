@@ -1,5 +1,4 @@
 use crate::actions::daily_reminder;
-use crate::config::VaultConfig;
 use crate::models::{AutomationRun, AutomationTrigger};
 use crate::vault::{VaultContext, VaultError, git_sync, scope};
 
@@ -26,15 +25,12 @@ pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Res
     .await;
 
     if let Some(detail) = git_failed_detail {
-        let alert = format!("Vault sync failed (conflict or git error): {detail}");
+        let alert = format!(
+            "Vault sync failed for `{}` (conflict or git error): {detail}",
+            ctx.slug()
+        );
         let _ = daily_reminder::send_telegram_message(&alert).await;
     }
 
     res
-}
-
-/// Temporary Wave 1 helper resolving the default vault from `VaultConfig`.
-pub async fn run_from_config(vault_config: &VaultConfig, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
-    let ctx = VaultContext::resolve_default_legacy(vault_config).await?;
-    run(&ctx, trigger).await
 }

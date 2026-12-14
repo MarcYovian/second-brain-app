@@ -53,7 +53,13 @@ async fn tool_rebuild_search_index(ctx: ToolContext, args: Value) -> Result<Call
     let background = optional_bool(&map, "background", true)?;
 
     if background {
-        if let Err(err) = (RebuildIndex { force }).dispatch().await {
+        if let Err(err) = (RebuildIndex {
+            vault_id: ctx.vault.id(),
+            force,
+        })
+        .dispatch()
+        .await
+        {
             return Ok(CallToolResult::error(format!("failed to dispatch RebuildIndex: {err}")));
         }
 

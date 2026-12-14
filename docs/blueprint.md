@@ -62,7 +62,7 @@ flowchart LR
     W["watcher: vault:watch"]
     PG[("postgres: pgvector/pgvector:pg17")]
   end
-  VAULT[("Vault: bind mount /vault (.md + .git)")]
+  VAULT[("Vaults: bind mount /vaults/<slug> (.md + .git)")]
   BR --> APP
   AI --> APP
   TG --> APP
@@ -195,12 +195,13 @@ second-brain-app/
 │   │   └── embedder.rs           # #[singleton] fastembed, dipasang ke app.search().embed_with
 │   ├── console/
 │   │   ├── mod.rs                # #[schedule::tasks] (bagian 11)
-│   │   ├── vault_watch.rs        # proses panjang: watcher file -> antrikan job index
-│   │   ├── vault_index.rs        # index ulang penuh
+│   │   ├── vault_create.rs       # vault:create, vault:adopt, vault:list, vault:archive
+│   │   ├── vault_watch.rs        # proses panjang: watcher multi-vault (refresh 60s) -> antrikan job index
+│   │   ├── vault_index.rs        # index ulang penuh (--vault <slug> opsional)
 │   │   ├── vault_lint.rs  inbox_synthesize.rs  review_weekly.rs
-│   │   ├── reminder_send.rs  vault_sync.rs
+│   │   ├── reminder_send.rs  vault_sync.rs  vault_search.rs
 │   │   ├── user_create.rs        # buat akun tunggal (tidak ada halaman registrasi)
-│   │   └── token_create.rs       # buat api token dengan ability
+│   │   └── token_create.rs       # buat api token dengan ability & --vault <slug> wajib
 │   ├── events/  listeners/       # NoteWritten -> antrikan IndexNote
 │   └── testing.rs
 ├── resources/
@@ -240,13 +241,16 @@ second-brain-app/
 | Tabel | Kolom utama | Fungsi |
 |---|---|---|
 | `users` | dari starter | akun tunggal |
+| `vaults` | `user_id`, `slug` (unique), `name`, `root_path` (unique, relatif ke `VAULTS_ROOT`), `kind`, `is_default`, `notify_telegram`, `settings`, `archived_at` | registry multi-vault |
 | `api_tokens` | `user_id`, `name`, `token_hash` (sha256), `abilities` (json: `mcp`, `capture`, `harvest`), `last_used_at` | bearer token, bisa dicabut per token |
-| `notes` | `path` (unique), `title`, `folder`, `frontmatter` (jsonb), `tags` (json), `content_hash`, `modified_at`, `indexed_at` | cermin metadata setiap file `.md`. Dipakai route model binding `/notes/{note}` |
-| `note_chunks` | `note_id`, `position`, `heading`, `breadcrumb`, `content`, `embedding vector(384)` | `#[model(searchable(embedding(dimensions = 384)))]`, full-text + semantic |
-| `note_links` | `source_note_id`, `target_path`, `target_note_id` (nullable), `line`, `context` | backlinks, outlinks, graph, broken link |
-| `note_tasks` | `note_id`, `line`, `text`, `status` (todo/in_progress/done), `priority`, `due_on` | Kanban, review mingguan, reminder |
-| `inbox_items` | `note_id`, `status`, `synthesized_into`, `processed_at` | status sintesis `00_raw/inbox` |
-| `automation_runs` | `name`, `trigger` (schedule/manual), `status`, `started_at`, `finished_at`, `summary`, `output` | halaman Automations |
+| `api_token_vaults` | `api_token_id`, `vault_id`, `abilities` (nullable subset) | grant eksplisit token ke vault (fail closed) |
+| `notes` | `vault_id`, `path` (`unique(vault_id, path)`), `title`, `folder`, `frontmatter` (jsonb), `tags` (json), `content_hash`, `modified_at`, `indexed_at` | cermin metadata setiap file `.md` per vault |
+| `note_chunks` | `vault_id`, `note_id`, `position`, `heading`, `breadcrumb`, `content`, `embedding vector(384)` | `#[model(searchable(embedding(dimensions = 384)))]`, composite FK ke `notes` |
+| `note_links` | `vault_id`, `source_note_id`, `target_path`, `target_note_id` (nullable), `line`, `context` | backlinks, outlinks, graph, broken link per vault |
+| `note_tasks` | `vault_id`, `note_id`, `line`, `text`, `status` (todo/in_progress/done), `priority`, `due_on` | Kanban, review mingguan, reminder per vault |
+| `inbox_items` | `vault_id`, `note_id`, `status`, `synthesized_into`, `processed_at` | status sintesis `00_raw/inbox` per vault |
+| `automation_runs` | `vault_id` (nullable), `name`, `trigger` (schedule/manual), `status`, `started_at`, `finished_at`, `summary`, `output` | halaman Automations per vault |
+| `mcp_audit_logs` | `vault_id`, `api_token_id` (nullable), `tool`, `ok`, `error_code`, `created_at` | jejak audit tool MCP tanpa argumen/isi catatan |
 | `sessions`, `cache`, `jobs`, `failed_jobs` | macro framework | session, lock scheduler, queue |
 
 Migrasi pertama wajib memanggil `tx.schema().ensure_vector_extension()` [VERIFIED `schema.md`, ADR-002]. Temuan Spike B: `#[search(full_text)]` pada `database` engine menghasilkan `to_tsvector('english', ...)` di PostgreSQL dan tidak memakai index `.language("simple")` (lihat `docs/adr/ADR-002-search.md`) [VERIFIED].
@@ -262,28 +266,30 @@ Kontrak aturan: tabel `note*` hanya ditulis oleh `vault::indexer`. Kalau tabel d
 | Route | Handler | Halaman |
 |---|---|---|
 | `GET /login`, `POST /login`, `DELETE /logout` | `sessions::create/store/destroy` (`#[laravel::auth::page(login)]`, throttle) | `Auth/Login` |
-| `GET /` | `dashboard::show` | `Dashboard/Show` (stats vault) |
-| `GET /notes`, `GET /notes/create`, `POST /notes` | `notes::index/create/store` | `Notes/Index`, `Notes/Create` |
-| `GET /notes/{note}`, `GET /notes/{note}/edit`, `PUT /notes/{note}`, `DELETE /notes/{note}` | `notes::show/edit/update/destroy` | `Notes/Show`, `Notes/Edit` |
-| `GET /graph` | `graph::show` | `Graph/Show` |
-| `GET /tasks`, `PUT /tasks/{note_task}` | `tasks::index/update` | `Tasks/Index` (Kanban) |
-| `GET /search` | `search::index` (`Query<SearchQuery>`) | dipakai CommandPalette (partial reload) |
-| `GET /integrations` | `integrations::index` | `Integrations/Index` (panduan MCP) |
-| `GET /api-tokens`, `POST /api-tokens`, `DELETE /api-tokens/{api_token}` | `api_tokens::index/store/destroy` | `ApiTokens/Index` |
-| `GET /automations`, `POST /automations` | `automation_runs::index/store` (trigger manual) | `Automations/Index` |
-| `POST /vault-syncs` | `vault_syncs::store` | tombol sinkron manual |
-| `POST /index-rebuilds` | `index_rebuilds::store` | tombol index ulang |
+| `GET /`, `/notes`, `/graph`, ... | `vaults::redirect_legacy` | redirect ke `/v/{default_slug}/...` (atau `/vaults`) |
+| `GET /vaults`, `GET /vaults/create`, `POST /vaults`, `PUT /vaults/{vault}`, `POST /vaults/{vault}/archive` | `vaults::index/create/store/update/archive` | `Vaults/Index`, `Vaults/Create` |
+| `GET /v/{slug}/dashboard` | `dashboard::show` | `Dashboard/Show` (stats vault) |
+| `GET /v/{slug}/notes`, `/notes/create`, `POST /v/{slug}/notes` | `notes::index/create/store` | `Notes/Index`, `Notes/Create` |
+| `GET /v/{slug}/notes/{note}`, `/edit`, `PUT`, `DELETE` | `notes::show/edit/update/destroy` | `Notes/Show`, `Notes/Edit` |
+| `GET /v/{slug}/graph` | `graph::show` | `Graph/Show` |
+| `GET /v/{slug}/tasks`, `PUT /v/{slug}/tasks/{note_task}` | `tasks::index/update` | `Tasks/Index` (Kanban) |
+| `GET /v/{slug}/search` | `search::index` (`Query<SearchQuery>`) | dipakai CommandPalette (partial reload) |
+| `GET /v/{slug}/integrations` | `integrations::index` | `Integrations/Index` (panduan MCP) |
+| `GET /api-tokens`, `POST /api-tokens`, `DELETE /api-tokens/{api_token}` | `api_tokens::index/store/destroy` | `ApiTokens/Index` (wajib pilih vault) |
+| `GET /v/{slug}/automations`, `POST /v/{slug}/automations` | `automation_runs::index/store` (trigger manual) | `Automations/Index` |
+| `POST /v/{slug}/vault-syncs` | `vault_syncs::store` | tombol sinkron manual |
+| `POST /v/{slug}/index-rebuilds` | `index_rebuilds::store` | tombol index ulang |
 
 **`src/routes/api.rs`** (stateless, prefix `/api`)
 
 | Route | Guard / middleware | Handler |
 |---|---|---|
-| `POST /api/mcp` | `Authenticate::via::<ApiTokens>()` + ability `mcp` | `mcp::store` |
-| `GET /api/mcp` | sama | `mcp::show` (405, server tidak membuka stream) |
-| `POST /api/v1/captures` | ApiTokens + ability `capture`, throttle | `captures::store` |
-| `POST /api/v1/web-clips` | ApiTokens + ability `capture`, throttle | `web_clips::store` |
-| `POST /api/v1/daily-harvests` | ApiTokens + ability `harvest` | `daily_harvests::store` |
-| `POST /api/v1/webhooks/telegram` | `TelegramSecret` + throttle | `telegram_webhooks::store` |
+| `POST /api/v/{slug}/mcp` | `ApiTokens` + `ResolveVault` + ability `mcp` | `mcp::store` (per vault; `/api/mcp` alias single-grant) |
+| `GET /api/v/{slug}/mcp` | sama | `mcp::show` (405, server tidak membuka stream) |
+| `POST /api/v/{slug}/captures` | `ApiTokens` + `ResolveVault` + ability `capture`, throttle | `captures::store_vault` (alias `/api/v1/captures`) |
+| `POST /api/v/{slug}/web-clips` | `ApiTokens` + `ResolveVault` + ability `capture`, throttle | `web_clips::store_vault` (alias `/api/v1/web-clips`) |
+| `POST /api/v/{slug}/daily-harvests` | `ApiTokens` + `ResolveVault` + ability `harvest` | `daily_harvests::store_vault` (alias `/api/v1/daily-harvests`) |
+| `POST /api/v1/webhooks/telegram` | `TelegramSecret` + throttle | `telegram_webhooks::store` (routing via prefix/default) |
 | `GET /up` | publik | health bawaan framework |
 
 Catatan path catch-all: note diakses lewat ID tabel `notes` (`/notes/{note}`), bukan path file di URL, supaya mengikuti route model binding standar.
@@ -326,7 +332,7 @@ flowchart LR
 
 ## 11. Otomasi dan jadwal
 
-Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_overlapping()`, dan setiap run dicatat di `automation_runs`.
+Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_overlapping()`, dan setiap run dicatat per vault di `automation_runs`. Command otomasi (`reminder:send`, `vault:sync`, `vault:lint`, `inbox:synthesize`, `review:weekly`, `vault:index`, `vault:search`) menerima `--vault <slug>`; tanpa `--vault`, command memproses seluruh vault aktif secara berurutan (`reminder:send` hanya untuk vault dengan `notify_telegram = true`).
 
 | Command | Action | Jadwal (UTC) | Waktu WIB |
 |---|---|---|---|
@@ -335,8 +341,9 @@ Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_ov
 | `vault:lint` | `vault_lint` | `daily_at("20:00")` | 03:00 setiap hari |
 | `inbox:synthesize` | `inbox_synthesis` | `hourly()` | setiap jam |
 | `review:weekly` | `weekly_review` | `weekly_on(Weekday::Sunday, "13:00")` | Minggu 20:00 |
-| `vault:index` | rebuild penuh | manual / tombol UI | - |
-| `vault:watch` | watcher | service compose sendiri | terus berjalan |
+| `vault:index` | rebuild penuh (`--vault` opsional) | manual / tombol UI | - |
+| `vault:create` / `vault:adopt` / `vault:list` / `vault:archive` | lifecycle registry vault | CLI admin | - |
+| `vault:watch` | watcher multi-vault (refresh 60 detik) | service compose sendiri | terus berjalan |
 
 **Harvester:** tetap berjalan di host via cron (karena membaca repo dan transcript di host). Ia hanya mengirim JSON `{date, items: [{source, text, ref}]}` ke `POST /api/v1/daily-harvests`. Penggabungan dan deduplikasi ke `03_daily/YYYY-MM-DD.md` dikerjakan `actions::daily_harvest` di app.
 
@@ -351,10 +358,10 @@ Semua jadwal di `src/console/mod.rs`, waktu dalam UTC, setiap entri `.without_ov
 | `app` | `/app/second-brain-app` | `127.0.0.1:8098`, healthcheck `/up`, jaringan `cloudflare_net` untuk tunnel |
 | `queue` | `queue:work` | embedding dan index |
 | `scheduler` | `schedule:work` | jadwal bagian 11 |
-| `watcher` | `vault:watch` | pantau `/vault` |
+| `watcher` | `vault:watch` | pantau semua vault aktif di `/vaults` (refresh 60 detik) |
 
 - Jaringan: `second_brain_net` (internal) + `cloudflare_net` (eksternal, hanya `app`).
-- Volume: `postgres_data`, `app_storage`, `fastembed_cache` (cache model, dibagi `app` dan `queue`), bind `${VAULT_HOST_PATH}:/vault`.
+- Volume: `postgres_data`, `app_storage`, `fastembed_cache` (cache model, dibagi `app` dan `queue`), bind `${VAULTS_HOST_ROOT:-./vaults}:/vaults` (`VAULTS_ROOT=/vaults`).
 - Container berjalan sebagai uid 1000 (sama dengan pemilik vault di host) [VERIFIED di Spike D, `docs/adr/ADR-004-vault-git.md`]. Image runtime berisi `git` dan `openssh-client`; untuk `fastembed`/`ort-sys` di Fase 2, `Dockerfile` memakai base image `trixie` (`docs/adr/ADR-001-stack.md`). Kredensial push vault memakai deploy key SSH (D19) yang di-mount read-only ke `/home/appuser/.ssh/` (disiapkan sebelum cutover).
 - Batas resource per service (`mem_limit`: `2048m` untuk `app` & `queue` karena peak VmHWM `ParaphraseMLMiniLML12V2` ~1019 MiB, `512m` `postgres`, `256m` `scheduler` & `watcher`).
 - Database, volume, jaringan, dan nama container (`second_brain_*`) terpisah total dari `crypto-rust`.

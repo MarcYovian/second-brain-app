@@ -1,9 +1,9 @@
 use laravel::console::{Console, command};
 
 use crate::actions::inbox_synthesis;
-use crate::config::VaultConfig;
 use crate::models::AutomationTrigger;
-use crate::vault::VaultContext;
+
+use super::run_for_vaults;
 
 /// Synthesize pending notes from `00_raw/inbox/` into `02_wiki/`.
 #[command("inbox:synthesize")]
@@ -11,15 +11,27 @@ pub async fn inbox_synthesize(
     /// Mark this run as manually triggered.
     #[arg(long)]
     manual: bool,
+    /// Target a single active vault by slug (defaults to all active vaults).
+    #[arg(long)]
+    vault: Option<String>,
     console: &mut Console,
-) -> laravel::Result<()> {
-    let vault_config = laravel::config().section::<VaultConfig>().clone();
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+) -> laravel::Result<u8> {
     let trigger = AutomationTrigger::from_manual_flag(manual);
-    let run = inbox_synthesis::run(&ctx, trigger).await?;
+    let status = run_for_vaults(
+        vault.as_deref(),
+        false,
+        "No active vaults configured.",
+        console,
+        |ctx| async move {
+            let run = inbox_synthesis::run(&ctx, trigger).await?;
+            Ok(vec![format!("[{}] {}", ctx.slug(), run.summary)])
+        },
+    )
+    .await?;
 
-    console.line(&run.summary);
-    console.success("Inbox synthesis completed.");
+    if status == 0 {
+        console.success("Inbox synthesis completed.");
+    }
 
-    Ok(())
+    Ok(status)
 }

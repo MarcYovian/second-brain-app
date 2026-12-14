@@ -1,9 +1,9 @@
 use laravel::console::{Console, command};
 
 use crate::actions::weekly_review;
-use crate::config::VaultConfig;
 use crate::models::AutomationTrigger;
-use crate::vault::VaultContext;
+
+use super::run_for_vaults;
 
 /// Generate or update the weekly periodic review note.
 #[command("review:weekly")]
@@ -11,15 +11,27 @@ pub async fn review_weekly(
     /// Mark this run as manually triggered.
     #[arg(long)]
     manual: bool,
+    /// Target a single active vault by slug (defaults to all active vaults).
+    #[arg(long)]
+    vault: Option<String>,
     console: &mut Console,
-) -> laravel::Result<()> {
-    let vault_config = laravel::config().section::<VaultConfig>().clone();
-    let ctx = VaultContext::resolve_default_legacy(&vault_config).await?;
+) -> laravel::Result<u8> {
     let trigger = AutomationTrigger::from_manual_flag(manual);
-    let run = weekly_review::run(&ctx, trigger).await?;
+    let status = run_for_vaults(
+        vault.as_deref(),
+        false,
+        "No active vaults configured.",
+        console,
+        |ctx| async move {
+            let run = weekly_review::run(&ctx, trigger).await?;
+            Ok(vec![format!("[{}] {}", ctx.slug(), run.summary)])
+        },
+    )
+    .await?;
 
-    console.line(&run.summary);
-    console.success("Weekly review completed.");
+    if status == 0 {
+        console.success("Weekly review completed.");
+    }
 
-    Ok(())
+    Ok(status)
 }

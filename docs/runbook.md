@@ -25,7 +25,8 @@ Salin `.env.example` menjadi `.env` di direktori `second-brain-app`, lalu sesuai
 - `POSTGRES_USER=second_brain`
 - `POSTGRES_PASSWORD=<password-kuat-postgres>`
 - `DATABASE_URL=postgres://second_brain:<password-kuat-postgres>@postgres:5432/second_brain`
-- `VAULT_HOST_PATH=/path/absolut/ke/vault`
+- `VAULTS_HOST_ROOT=/path/absolut/ke/vaults` (berisi subdirektori per vault, misal `personal/`, `kantor/`)
+- `VAULTS_ROOT=/vaults` (`VAULT_PATH` tidak lagi dipakai di runtime; hanya fallback migrasi lama)
 - `VAULT_SSH_DIR=/path/absolut/ke/vault-ssh` (dipakai oleh `docker-compose.prod.yml`)
 - `GIT_AUTHOR_NAME="Second Brain"` dan `GIT_AUTHOR_EMAIL=<email-commit-anda>`
 - `GIT_COMMITTER_NAME="${GIT_AUTHOR_NAME}"` dan `GIT_COMMITTER_EMAIL="${GIT_AUTHOR_EMAIL}"`
@@ -58,10 +59,11 @@ Sesuai ADR-004 dan D19, container `app`, `queue`, dan `scheduler` berjalan sebag
 2. Buka repo GitHub `MarcYovian/second-brain` -> **Settings** -> **Deploy keys** -> **Add deploy key**:
    - Paste isi `id_ed25519.pub`.
    - Centang **Allow write access**.
-3. Pastikan remote `origin` di repo vault host memakai URL SSH:
+3. Pastikan remote `origin` di masing-masing repo vault host memakai URL SSH:
    ```bash
-   git -C /path/ke/vault remote set-url origin git@github.com:MarcYovian/second-brain.git
+   git -C /path/ke/vaults/personal remote set-url origin git@github.com:MarcYovian/second-brain.git
    ```
+   Jika memakai lebih dari satu repo vault dengan deploy key berbeda, definisikan host alias di `config` dalam `VAULT_SSH_DIR` (misal `Host github-kantor`) lalu arahkan remote vault tersebut ke `git@github-kantor:org/vault-kantor.git`.
 4. Set `VAULT_SSH_DIR=/home/rodex/.ssh-second-brain-vault` di `.env`, lalu cek konfigurasi compose:
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.prod.yml config -q
@@ -82,25 +84,42 @@ Sesuai ADR-004 dan D19, container `app`, `queue`, dan `scheduler` berjalan sebag
    ```
 3. Uji akses SSH Git dari dalam container `app` sebelum mengaktifkan sinkronisasi harian:
    ```bash
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app git -C /vault ls-remote origin
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app git -C /vaults/personal ls-remote origin
    ```
 4. Buat akun user tunggal (tidak ada halaman registrasi publik):
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
      /app/second-brain-app user:create --email "<email-anda>" --name "<nama-anda>" --password "<password-kuat>"
    ```
-5. Buat API token terpisah sesuai ability (`mcp`, `capture`, `harvest`). Simpan token yang dicetak karena hanya muncul sekali:
+5. Daftarkan vault yang sudah ada (`vault:adopt`) atau buat vault baru (`vault:create`), lalu verifikasi dengan `vault:list`:
+   ```bash
+   # Mengadopsi folder vault existing di /vaults/personal tanpa menulis file apa pun:
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app vault:adopt --slug personal --path personal --name "Personal" --kind personal --default --notify-telegram
+
+   # Membuat vault baru (scaffold template PARA + git init + index awal):
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app vault:create --name "Kantor" --slug kantor --kind work
+
+   # Cek daftar seluruh vault terdaftar:
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app vault:list
+   ```
+6. Buat API token terpisah sesuai ability (`mcp`, `capture`, `harvest`) dan wajib mengikat `--vault <slug>` (bisa diulang atau dipisah koma). Simpan token yang dicetak karena hanya muncul sekali:
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
-     /app/second-brain-app token:create --email "<email-anda>" --name "mcp-client" --abilities "mcp"
+     /app/second-brain-app token:create --email "<email-anda>" --name "mcp-personal" --abilities "mcp" --vault personal
 
    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
-     /app/second-brain-app token:create --email "<email-anda>" --name "capture-clipper" --abilities "capture"
+     /app/second-brain-app token:create --email "<email-anda>" --name "mcp-kantor" --abilities "mcp" --vault kantor
 
    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
-     /app/second-brain-app token:create --email "<email-anda>" --name "host-harvester" --abilities "harvest"
+     /app/second-brain-app token:create --email "<email-anda>" --name "capture-clipper" --abilities "capture" --vault personal
+
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app token:create --email "<email-anda>" --name "host-harvester" --abilities "harvest" --vault personal
    ```
-6. Bangun index penuh vault ke PostgreSQL + pgvector:
+7. Bangun index penuh seluruh vault aktif (atau satu vault dengan `--vault <slug>`) ke PostgreSQL + pgvector:
    ```bash
    docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
      /app/second-brain-app vault:index --force
@@ -138,7 +157,7 @@ Jalankan urutan ini saat siap berpindah dari stack lama ke `second-brain-app`:
 
 - [ ] **Push cleanup vault**: review commit lokal di repo vault (`git log -n 3` dan `git status`), lalu `git push origin main`.
 - [ ] **Arahkan Cloudflare Tunnel**: ubah target service di konfigurasi Cloudflare Tunnel menjadi `http://second_brain_app:8000` (berada di jaringan `cloudflare_net`).
-- [ ] **Update AI clients (MCP)**: arahkan URL server MCP ke `https://<domain-produksi-anda>/api/mcp` dengan header `Authorization: Bearer <token-ability-mcp>` (tanpa query string token, transport Streamable HTTP).
+- [ ] **Update AI clients (MCP)**: arahkan URL server MCP per vault ke `https://<domain-produksi-anda>/api/v/<slug>/mcp` dengan header `Authorization: Bearer <token-vault-terkait>` (tanpa query string token, transport Streamable HTTP). Endpoint lama `/api/mcp` tetap tersedia sebagai alias kompatibilitas untuk token yang memiliki tepat 1 grant vault aktif.
 - [ ] **Update Telegram Webhook**: daftarkan ulang webhook bot ke `https://<domain-produksi-anda>/api/v1/webhooks/telegram` dengan parameter `secret_token` sama persis seperti `TELEGRAM_WEBHOOK_SECRET` di `.env`:
   ```bash
   curl -fsS -X POST "https://api.telegram.org/bot<TELEGRAM_BOT_TOKEN>/setWebhook" \
@@ -171,7 +190,21 @@ docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres
 docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
 ```
 
-Catatan: file Markdown di vault tetap sumber kebenaran. Jika hanya index pencarian/task yang bermasalah, cukup jalankan `vault:index --force` tanpa restore DB.
+Catatan: file Markdown di vault tetap sumber kebenaran. Jika hanya index pencarian/task yang bermasalah, cukup jalankan `vault:index --force` (atau `vault:index --force --vault <slug>`) tanpa restore DB.
+
+### Backup & Arsip Multi-Vault
+
+1. **Backup per vault di host** (selain push git harian):
+   ```bash
+   tar -czf "/home/rodex/backups/second-brain/vault-personal-$(date +%F).tar.gz" -C "${VAULTS_HOST_ROOT}" personal
+   ```
+2. **Arsip vault** (menonaktifkan akses web/API/MCP/scheduler/watcher tanpa menghapus folder disk maupun histori DB):
+   ```bash
+   docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T app \
+     /app/second-brain-app vault:archive --slug kantor
+   ```
+   Catatan: CLI dan UI menolak pengarsipan vault yang berstatus `is_default` atau vault aktif terakhir. Pindahkan default terlebih dahulu lewat `/vaults` sebelum mengarsipkan vault lama.
+3. **Watcher dinamis**: container `watcher` (`vault:watch`) memantau semua vault aktif di `VAULTS_ROOT` dan menyegarkan daftar vault setiap 60 detik, sehingga `vault:create`, `vault:adopt`, dan `vault:archive` otomatis aktif tanpa restart container.
 
 ### Rollback Cepat
 
@@ -207,14 +240,14 @@ Siapkan environment `production` di GitHub repo Settings -> Environments -> `pro
 
 ## 8. Menghubungkan Gemini Web / Claude Web via OAuth 2.1 MCP
 
-Endpoint `POST /api/mcp` mendukung **OAuth 2.1 + PKCE (S256)** sesuai spesifikasi MCP (RFC 9728 + RFC 8414 + RFC 8707) di samping Static Bearer Token (`/api-tokens`).
+Endpoint `POST /api/v/<slug>/mcp` (dan alias single-grant `POST /api/mcp`) mendukung **OAuth 2.1 + PKCE (S256)** sesuai spesifikasi MCP (RFC 9728 + RFC 8414 + RFC 8707) di samping Static Bearer Token (`/api-tokens`).
 
 1. Di dialog **Terhubung ke server MCP** pada Gemini Web, klik **Salin URI pengalihan** (format: `https://oauth-redirect.googleusercontent.com/r/...`).
 2. Buka halaman **Integrations & MCP** (`/integrations`) di web Second Brain.
 3. Pada bagian **OAuth 2.1 MCP Clients**, isi **Client Name** (misal `Gemini Web`) dan tempel **Redirect URI** tersebut, lalu klik **Register OAuth Client**.
 4. Salin **Client ID** dan **Client Secret** yang muncul sekali di banner.
 5. Kembali ke dialog Gemini Web, masukkan:
-   - **URL Server MCP:** `https://<domain-produksi-anda>/api/mcp`
+   - **URL Server MCP:** `https://<domain-produksi-anda>/api/v/<slug>/mcp` (misal `/api/v/personal/mcp`)
    - **Client ID** dan **Rahasia klien** dari langkah 4
 6. Klik **Berikutnya**, login ke Second Brain jika diminta, lalu klik **Allow Access** pada halaman konfirmasi OAuth.
 7. Opsional: atur `OAUTH_ALLOW_DCR=true` di `.env` jika ingin mengizinkan Dynamic Client Registration (RFC 7591) untuk client yang membutuhkannya. Default-nya `false`.

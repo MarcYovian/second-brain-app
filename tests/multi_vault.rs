@@ -2,19 +2,25 @@ use std::os::unix::fs::symlink;
 use std::path::PathBuf;
 use std::process::Command;
 
+use app::actions::capture_text;
 use app::config::VaultConfig;
 use app::http::handlers::oauth_metadata;
-use app::models::{ApiToken, ApiTokenVault, McpAuditLog, Note, OAuthClient, User, VaultRecord};
+use app::jobs::{GenerateWeeklyReview, IndexNote, RebuildIndex, RemoveNote, SynthesizeInbox};
+use app::models::{
+    ApiToken, ApiTokenVault, AutomationRun, AutomationTrigger, McpAuditLog, Note, OAuthClient, User, VaultRecord,
+};
 use app::vault::{
-    ComplexFilter, ProvisionVaultRequest, RESERVED_SLUGS, complex_search, derive_slug, hybrid_search, index_full_vault,
-    index_single_note, provision_vault, remove_note, scope, search_by_tag, simple_search, validate_slug,
+    ComplexFilter, PeriodType, ProvisionVaultRequest, RESERVED_SLUGS, complex_search, derive_slug, hybrid_search,
+    index_full_vault, index_single_note, periodic_note_path, provision_vault, remove_note, scope, search_by_tag,
+    simple_search, validate_slug,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
-use laravel::http::StatusCode;
+use laravel::http::{StatusCode, client};
 use laravel::model::{create, update};
 use laravel::prelude::Params;
+use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -1086,5 +1092,412 @@ async fn api_tokens_ui_and_telegram_prefix_routing_work_for_multi_vault(app: App
     assert!(personal_note.contains("/keep calm and ship"));
     assert!(ctx_kantor.fs().read_file(&personal_path).is_err());
 
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn legacy_jobs_deserialize_without_vault_id_and_scheduled_jobs_process_all_vaults(
+    app: Application,
+) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    // 1. Legacy queued JSON payloads without `vault_id` deserialize with sentinel 0
+    let legacy_index: IndexNote = serde_json::from_str(r#"{"path":"02_wiki/doc.md"}"#)?;
+    assert_eq!(legacy_index.vault_id, 0);
+    let legacy_remove: RemoveNote = serde_json::from_str(r#"{"path":"02_wiki/doc.md"}"#)?;
+    assert_eq!(legacy_remove.vault_id, 0);
+    let legacy_rebuild: RebuildIndex = serde_json::from_str(r#"{"force":true}"#)?;
+    assert_eq!(legacy_rebuild.vault_id, 0);
+    assert!(legacy_rebuild.force);
+    let legacy_synth: SynthesizeInbox = serde_json::from_str(r#"{}"#)?;
+    assert_eq!(legacy_synth.vault_id, 0);
+    assert_eq!(legacy_synth.trigger, "schedule");
+    let legacy_review: GenerateWeeklyReview = serde_json::from_str(r#"{"trigger":"manual"}"#)?;
+    assert_eq!(legacy_review.vault_id, 0);
+    assert_eq!(legacy_review.trigger, "manual");
+
+    let personal = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Personal",
+            slug: Some("personal"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: true,
+        },
+        &cfg,
+    )
+    .await?;
+    let kantor = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Kantor",
+            slug: Some("kantor"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let ctx_p = app::testing::vault_context_for(&personal)?;
+    let ctx_k = app::testing::vault_context_for(&kantor)?;
+
+    ctx_p.fs().write_atomic(
+        "02_wiki/doc.md",
+        "---\ntitle: Personal Doc\n---\nPersonalBodyAlpha\n",
+        true,
+    )?;
+    ctx_k
+        .fs()
+        .write_atomic("02_wiki/doc.md", "---\ntitle: Kantor Doc\n---\nKantorBodyBeta\n", true)?;
+
+    // Legacy IndexNote (vault_id = 0) routes to default (personal) only
+    app.job(legacy_index).await.assert_succeeded();
+    assert!(
+        scope::notes(&ctx_p)
+            .filter(Note::path.eq("02_wiki/doc.md"))
+            .first()
+            .await?
+            .is_some()
+    );
+    assert!(
+        scope::notes(&ctx_k)
+            .filter(Note::path.eq("02_wiki/doc.md"))
+            .first()
+            .await?
+            .is_none()
+    );
+
+    // Explicit vault_id targets kantor
+    app.job(IndexNote {
+        vault_id: kantor.id,
+        path: "02_wiki/doc.md".to_string(),
+    })
+    .await
+    .assert_succeeded();
+    assert!(
+        scope::notes(&ctx_k)
+            .filter(Note::path.eq("02_wiki/doc.md"))
+            .first()
+            .await?
+            .is_some()
+    );
+
+    // Explicit RemoveNote targets kantor without touching personal
+    app.job(RemoveNote {
+        vault_id: kantor.id,
+        path: "02_wiki/doc.md".to_string(),
+    })
+    .await
+    .assert_succeeded();
+    assert!(
+        scope::notes(&ctx_k)
+            .filter(Note::path.eq("02_wiki/doc.md"))
+            .first()
+            .await?
+            .is_none()
+    );
+    assert!(
+        scope::notes(&ctx_p)
+            .filter(Note::path.eq("02_wiki/doc.md"))
+            .first()
+            .await?
+            .is_some()
+    );
+
+    // Capture in kantor dispatches NoteWritten/IndexNote with kantor.id
+    {
+        let q = queue::fake();
+        let cap = capture_text(&ctx_k, "Kantor Capture", "Queued for kantor", &[]).await?;
+        q.assert_pushed_where::<IndexNote>(|job| job.vault_id == kantor.id && job.path == cap.path);
+    }
+
+    // Scheduled SynthesizeInbox & GenerateWeeklyReview with vault_id = 0 loop ALL active vaults
+    ctx_p.fs().write_atomic(
+        "00_raw/inbox/2026-12-14-personal-item.md",
+        "---\ntitle: Personal Inbox\ntags:\n  - personal\n---\nPersonal insight.\n",
+        true,
+    )?;
+    ctx_k.fs().write_atomic(
+        "00_raw/inbox/2026-12-14-kantor-item.md",
+        "---\ntitle: Kantor Inbox\ntags:\n  - work\n---\nKantor insight.\n",
+        true,
+    )?;
+    index_full_vault(&ctx_p, false).await?;
+    index_full_vault(&ctx_k, false).await?;
+
+    SynthesizeInbox {
+        vault_id: 0,
+        trigger: "schedule".to_string(),
+    }
+    .handle()
+    .await?;
+
+    assert!(ctx_p.fs().read_file("02_wiki/personal-inbox.md").is_ok());
+    assert!(ctx_k.fs().read_file("02_wiki/kantor-inbox.md").is_ok());
+
+    let synth_runs = AutomationRun::query()
+        .filter(AutomationRun::name.eq("inbox:synthesize") & AutomationRun::trigger.eq(AutomationTrigger::Schedule))
+        .get()
+        .await?;
+    assert_eq!(synth_runs.len(), 2);
+    assert!(synth_runs.iter().any(|r| r.vault_id == Some(personal.id)));
+    assert!(synth_runs.iter().any(|r| r.vault_id == Some(kantor.id)));
+
+    GenerateWeeklyReview {
+        vault_id: 0,
+        trigger: "schedule".to_string(),
+    }
+    .handle()
+    .await?;
+
+    let weekly_path = periodic_note_path(PeriodType::Weekly, laravel::now().date());
+    assert!(ctx_p.fs().read_file(weekly_path.as_str()).is_ok());
+    assert!(ctx_k.fs().read_file(weekly_path.as_str()).is_ok());
+
+    let review_runs = AutomationRun::query()
+        .filter(AutomationRun::name.eq("review:weekly") & AutomationRun::trigger.eq(AutomationTrigger::Schedule))
+        .get()
+        .await?;
+    assert_eq!(review_runs.len(), 2);
+    assert!(review_runs.iter().any(|r| r.vault_id == Some(personal.id)));
+    assert!(review_runs.iter().any(|r| r.vault_id == Some(kantor.id)));
+
+    Ok(())
+}
+
+fn telegram_multi_vault_app() -> Application {
+    let dir = TempDir::new().expect("create temp vault");
+    let root = dir.keep();
+    app::testing::configure()
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("TELEGRAM_BOT_TOKEN", "test-bot-token")
+        .with_env("TELEGRAM_ALLOWED_CHAT_ID", "99887766")
+        .create()
+}
+
+#[laravel::test(app = telegram_multi_vault_app)]
+async fn console_vault_lifecycle_token_grants_and_error_isolation_work(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let owner = User::factory().create().await?;
+    let other_user = User::factory().create().await?;
+
+    // 1. vault:adopt registers an existing directory without writing any files
+    std::fs::create_dir_all(cfg.vaults_root.join("personal/02_wiki"))?;
+    std::fs::write(
+        cfg.vaults_root.join("personal/02_wiki/existing.md"),
+        "---\ntitle: Existing Personal\n---\nPersonalKeyword123\n",
+    )?;
+
+    app.command("vault:adopt --slug personal --path personal --kind personal --default --notify-telegram")
+        .await
+        .assert_successful()
+        .assert_error_output_contains("Adopted vault");
+
+    assert!(!cfg.vaults_root.join("personal/AGENTS.md").exists());
+    assert!(!cfg.vaults_root.join("personal/README.md").exists());
+
+    // 2. vault:create scaffolds a new work vault
+    app.command("vault:create --name \"Kantor Ops\" --slug kantor --kind work")
+        .await
+        .assert_successful()
+        .assert_output_contains("/api/v/kantor/mcp")
+        .assert_error_output_contains("Created vault");
+
+    let personal = VaultRecord::find_by_slug("personal").await?.expect("personal");
+    let kantor = VaultRecord::find_by_slug("kantor").await?.expect("kantor");
+    assert!(personal.is_default);
+    assert!(personal.notify_telegram);
+    assert!(!kantor.is_default);
+    assert!(!kantor.notify_telegram);
+
+    // 3. vault:list prints table with expected columns and rows
+    app.command("vault:list")
+        .await
+        .assert_successful()
+        .assert_output_contains("slug")
+        .assert_output_contains("root_path")
+        .assert_output_contains("notify_telegram")
+        .assert_output_contains("archived_at")
+        .assert_output_contains("personal")
+        .assert_output_contains("kantor");
+
+    // 4. token:create --vault validation & repeatable/comma-separated grants
+    let foreign_vault = provision_vault(
+        ProvisionVaultRequest {
+            user_id: other_user.id,
+            name: "Foreign",
+            slug: Some("foreign"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let archived_by_owner = provision_vault(
+        ProvisionVaultRequest {
+            user_id: owner.id,
+            name: "Old Freelance",
+            slug: Some("old-freelance"),
+            kind: "freelance",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    app.command("vault:archive --slug old-freelance")
+        .await
+        .assert_successful();
+
+    // Missing, archived, and unowned slugs must fail
+    app.command(&format!(
+        "token:create --email={} --name=bad1 --abilities=mcp --vault=missing-slug",
+        owner.email
+    ))
+    .await
+    .assert_failed();
+    app.command(&format!(
+        "token:create --email={} --name=bad2 --abilities=mcp --vault=old-freelance",
+        owner.email
+    ))
+    .await
+    .assert_failed();
+    app.command(&format!(
+        "token:create --email={} --name=bad3 --abilities=mcp --vault={}",
+        owner.email, foreign_vault.slug
+    ))
+    .await
+    .assert_failed();
+
+    // Repeatable + comma-separated --vault grants both personal and kantor
+    let multi_cmd = app
+        .command(&format!(
+            "token:create --email={} --name=multi --abilities=mcp,capture --vault=personal,kantor --vault=personal",
+            owner.email
+        ))
+        .await;
+    multi_cmd.assert_successful();
+    let multi_plain = multi_cmd.output().trim().to_string();
+    let stored = ApiToken::first_where(ApiToken::token_hash.eq(ApiToken::hash_token(&multi_plain)))
+        .await?
+        .expect("token created");
+    let granted_slugs: Vec<String> = stored.vaults().await?.into_iter().map(|v| v.slug).collect();
+    assert_eq!(granted_slugs, vec!["personal".to_string(), "kantor".to_string()]);
+
+    // 5. vault:index --vault <slug> vs all active vaults, and vault:search --vault <slug>
+    std::fs::write(
+        cfg.vaults_root.join("kantor/02_wiki/kantor-only.md"),
+        "---\ntitle: Kantor Only\n---\nKantorKeyword789\n",
+    )?;
+    app.command("vault:index --vault personal")
+        .await
+        .assert_successful()
+        .assert_output_contains("[personal] Indexed: 1");
+
+    let ctx_p = app::testing::vault_context_for(&personal)?;
+    let ctx_k = app::testing::vault_context_for(&kantor)?;
+    assert!(
+        scope::notes(&ctx_k)
+            .filter(Note::path.eq("02_wiki/kantor-only.md"))
+            .first()
+            .await?
+            .is_none()
+    );
+
+    // Without --vault indexes all active vaults (skipping archived old-freelance)
+    app.command("vault:index")
+        .await
+        .assert_successful()
+        .assert_output_contains("[personal]")
+        .assert_output_contains("[kantor]");
+
+    app.command("vault:search KantorKeyword789 --mode text --vault personal")
+        .await
+        .assert_successful()
+        .assert_output_missing("kantor-only.md");
+    app.command("vault:search KantorKeyword789 --mode text --vault kantor")
+        .await
+        .assert_successful()
+        .assert_output_contains("kantor-only.md");
+
+    // 6. reminder:send without --vault only sends for notify_telegram == true (personal only)
+    {
+        let http = client::fake()
+            .with(
+                "api.telegram.org/*",
+                json!({ "ok": true, "result": { "message_id": 1 } }),
+            )
+            .prevent_stray_requests();
+
+        app.command("reminder:send --manual")
+            .await
+            .assert_successful()
+            .assert_output_contains("[personal]")
+            .assert_output_missing("[kantor]");
+
+        http.assert_sent_count(1);
+    }
+
+    // reminder:send --vault kantor explicitly sends for kantor even with notify_telegram == false
+    {
+        let http = client::fake()
+            .with(
+                "api.telegram.org/*",
+                json!({ "ok": true, "result": { "message_id": 2 } }),
+            )
+            .prevent_stray_requests();
+
+        app.command("reminder:send --manual --vault kantor")
+            .await
+            .assert_successful()
+            .assert_output_contains("[kantor]");
+
+        http.assert_sent_count(1);
+    }
+
+    // 7. Error isolation: break foreign vault's directory on disk, verify vault:index still processes personal & kantor and exits 1
+    std::fs::remove_dir_all(cfg.vaults_root.join(&foreign_vault.root_path))?;
+    std::fs::write(
+        cfg.vaults_root.join("personal/02_wiki/after-break.md"),
+        "---\ntitle: After Break\n---\nStill indexed!\n",
+    )?;
+    app.command("vault:index")
+        .await
+        .assert_failed()
+        .assert_output_contains("[personal] Indexed: 1")
+        .assert_error_output_contains("[foreign]");
+
+    assert!(
+        scope::notes(&ctx_p)
+            .filter(Note::path.eq("02_wiki/after-break.md"))
+            .first()
+            .await?
+            .is_some()
+    );
+
+    // 8. vault:archive rejects default and sole active vault, archives non-default preserving files
+    app.command("vault:archive --slug personal")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("default");
+
+    app.command("vault:archive --slug kantor").await.assert_successful();
+    assert!(cfg.vaults_root.join("kantor/AGENTS.md").exists());
+    assert!(VaultRecord::find_by_slug("kantor").await?.is_none());
+
+    let mut personal_mut = personal.clone();
+    update!(personal_mut { is_default: false }).await?;
+    app.command("vault:archive --slug personal")
+        .await
+        .assert_failed()
+        .assert_error_output_contains("only active vault");
+
+    let _ = archived_by_owner;
     Ok(())
 }

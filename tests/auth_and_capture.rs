@@ -378,8 +378,10 @@ async fn console_user_and_token_create_commands_work(app: Application) -> larave
     assert_eq!(user.name, "Alice");
     assert!(hash::check("password123", &user.password).await);
 
+    let _ctx = app::testing::vault_context().await?;
+
     let cmd = app
-        .command("token:create --email=alice@example.com --name=cli --abilities=mcp,capture")
+        .command("token:create --email=alice@example.com --name=cli --abilities=mcp,capture --vault=personal")
         .await;
     cmd.assert_successful();
 
@@ -393,11 +395,7 @@ async fn console_user_and_token_create_commands_work(app: Application) -> larave
     assert!(stored.has_ability("mcp"));
     assert!(stored.has_ability("capture"));
 
-    // Grant default vault until `token:create --vault` lands in Wave 2 Stream B.
-    let ctx = app::testing::vault_context().await?;
-    ApiTokenVault::grant(stored.id, ctx.id(), None).await?;
-
-    // Verify generated token actually authenticates HTTP capture route
+    // Verify generated token actually authenticates HTTP capture route without manual grant patching
     app.post("/api/v1/captures")
         .header("Authorization", format!("Bearer {plain_token}"))
         .json(json!({ "title": "From CLI token", "text": "Works!" }))

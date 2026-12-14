@@ -58,7 +58,7 @@ pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Res
         let pending_inbox_count = count_pending_inbox_notes(ctx).await?;
 
         let mut lines = vec![
-            format!("Second Brain Daily Briefing ({today})"),
+            format!("Second Brain Daily Briefing [{}] ({today})", ctx.slug()),
             String::new(),
             format!("Overdue / Due Today ({}):", due_tasks.len()),
         ];

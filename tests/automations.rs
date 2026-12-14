@@ -278,6 +278,7 @@ async fn inbox_synthesis_creates_wiki_notes_and_is_idempotent(_app: Application)
 
     // Second run via queued job must be idempotent
     SynthesizeInbox {
+        vault_id: ctx.id(),
         trigger: "manual".to_string(),
     }
     .dispatch()
@@ -613,6 +614,7 @@ async fn scheduled_jobs_execute_cleanly_via_handle(_app: Application) -> laravel
     index_full_vault(&ctx, false).await?;
 
     SynthesizeInbox {
+        vault_id: ctx.id(),
         trigger: "schedule".to_string(),
     }
     .handle()
@@ -629,6 +631,7 @@ async fn scheduled_jobs_execute_cleanly_via_handle(_app: Application) -> laravel
     assert!(vault.read_file("02_wiki/job-note.md").is_ok());
 
     GenerateWeeklyReview {
+        vault_id: ctx.id(),
         trigger: "schedule".to_string(),
     }
     .handle()

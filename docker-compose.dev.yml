@@ -68,14 +68,14 @@ services:
             npm_config_cache: /tmp/home/.npm
             SERVER_HOST: 0.0.0.0
             SERVER_PORT: '8000'
-            VAULT_PATH: /vault
+            VAULTS_ROOT: /vaults
             FASTEMBED_CACHE_PATH: /fastembed_cache
         ports:
             - '127.0.0.1:${APP_PORT:-8098}:8000'
             - '127.0.0.1:5173:5173'
         volumes:
             - .:/app
-            - ${VAULT_HOST_PATH:-./vault}:/vault
+            - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
             - cargo_registry:/usr/local/cargo/registry
             - cargo_git:/usr/local/cargo/git
             - target_cache:/app/target

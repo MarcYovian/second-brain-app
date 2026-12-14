@@ -312,7 +312,7 @@ async fn run_git_cmd<const N: usize>(
     Ok(())
 }
 
-async fn ensure_no_nested_vault(candidate: &Path, canonical_root: &Path) -> laravel::Result<()> {
+pub(crate) async fn ensure_no_nested_vault(candidate: &Path, canonical_root: &Path) -> laravel::Result<()> {
     let existing = VaultRecord::query().get().await?;
     for rec in existing {
         let existing_path: PathBuf = canonical_root.join(&rec.root_path);
