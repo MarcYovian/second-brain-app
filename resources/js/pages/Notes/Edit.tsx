@@ -5,11 +5,13 @@ import type { FormEvent } from 'react';
 
 import MarkdownView from '../../components/MarkdownView';
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { NotesEditProps } from '../../types';
 
 type ViewMode = 'write' | 'split' | 'preview';
 
 export default function NotesEdit({ note, content, missing_on_disk }: NotesEditProps) {
+    const currentVault = useCurrentVault();
     const [viewMode, setViewMode] = useState<ViewMode>('split');
     const { data, setData, put, processing, errors, isDirty } = useForm({
         content,
@@ -17,7 +19,7 @@ export default function NotesEdit({ note, content, missing_on_disk }: NotesEditP
 
     function handleSubmit(event: FormEvent<HTMLFormElement>) {
         event.preventDefault();
-        put(`/notes/${note.id}`);
+        put(vaultPath(`/notes/${note.id}`, currentVault));
     }
 
     useEffect(() => {
@@ -25,13 +27,13 @@ export default function NotesEdit({ note, content, missing_on_disk }: NotesEditP
             if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === 's') {
                 event.preventDefault();
                 if (!processing) {
-                    put(`/notes/${note.id}`);
+                    put(vaultPath(`/notes/${note.id}`, currentVault));
                 }
             }
         }
         window.addEventListener('keydown', onKeyDown);
         return () => window.removeEventListener('keydown', onKeyDown);
-    }, [processing, put, note.id]);
+    }, [processing, put, note.id, currentVault]);
 
     return (
         <AppLayout>
@@ -41,7 +43,7 @@ export default function NotesEdit({ note, content, missing_on_disk }: NotesEditP
                 <header className="flex flex-wrap items-center justify-between gap-3">
                     <div className="flex items-center gap-3">
                         <Link
-                            href={`/notes/${note.id}`}
+                            href={vaultPath(`/notes/${note.id}`, currentVault)}
                             className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 px-3 py-1.5 text-xs font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-800 dark:text-zinc-300 dark:hover:bg-zinc-900"
                         >
                             <ArrowLeft className="h-3.5 w-3.5" />

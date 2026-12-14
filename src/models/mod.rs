@@ -1,6 +1,8 @@
 mod api_token;
+mod api_token_vault;
 mod automation_run;
 mod inbox_item;
+mod mcp_audit_log;
 mod note;
 mod note_chunk;
 mod note_link;
@@ -9,10 +11,13 @@ mod oauth_auth_code;
 mod oauth_client;
 mod oauth_refresh_token;
 mod user;
+mod vault_record;
 
 pub use api_token::ApiToken;
+pub use api_token_vault::ApiTokenVault;
 pub use automation_run::{AutomationRun, AutomationStatus, AutomationTrigger, record_run};
 pub use inbox_item::{InboxItem, InboxItemStatus};
+pub use mcp_audit_log::McpAuditLog;
 pub use note::{Note, NoteFactory};
 pub use note_chunk::NoteChunk;
 pub use note_link::NoteLink;
@@ -21,3 +26,4 @@ pub use oauth_auth_code::OAuthAuthCode;
 pub use oauth_client::{OAuthClient, constant_time_eq, is_valid_redirect_uri};
 pub use oauth_refresh_token::OAuthRefreshToken;
 pub use user::{User, UserFactory};
+pub use vault_record::{VaultRecord, validate_relative_root_path};

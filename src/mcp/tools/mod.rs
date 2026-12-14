@@ -3,9 +3,8 @@ use std::pin::Pin;
 
 use serde_json::Value;
 
-use crate::config::VaultConfig;
 use crate::mcp::protocol::{CallToolResult, RpcError, ToolSchema};
-use crate::vault::{Vault, VaultError};
+use crate::vault::{Vault, VaultContext, VaultError};
 
 pub mod capture;
 pub mod editing;
@@ -19,12 +18,12 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 #[derive(Clone)]
 pub struct ToolContext {
-    pub vault_config: VaultConfig,
+    pub vault: VaultContext,
 }
 
 impl ToolContext {
     pub fn open_vault(&self) -> Result<Vault, VaultError> {
-        Vault::new(&self.vault_config.path)
+        Ok(self.vault.fs().clone())
     }
 }
 

@@ -6,6 +6,7 @@ use crate::models::{ApiToken, OAuthClient, User};
 #[model(table = "oauth_refresh_tokens")]
 pub struct OAuthRefreshToken {
     pub id: i64,
+    pub vault_id: i64,
     pub oauth_client_id: i64,
     pub user_id: u64,
     pub api_token_id: i64,

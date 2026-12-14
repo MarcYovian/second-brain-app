@@ -2,8 +2,8 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use laravel::time::{Dates, ToSpan};
 
-use crate::models::{AutomationRun, AutomationTrigger, Note, NoteLink, record_run};
-use crate::vault::Vault;
+use crate::models::{AutomationRun, AutomationTrigger, Note, NoteLink};
+use crate::vault::{VaultContext, scope};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VaultLintReport {
@@ -15,9 +15,9 @@ pub struct VaultLintReport {
 }
 
 /// Lint the indexed vault for frontmatter, folder INDEX.md, broken links, orphans, and stale projects.
-pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
-    record_run("vault:lint", trigger, || async {
-        let report = inspect(vault).await?;
+pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
+    scope::record_vault_run(ctx, "vault:lint", trigger, || async {
+        let report = inspect(ctx).await?;
         let total = report.missing_frontmatter.len()
             + report.missing_index_folders.len()
             + report.broken_links.len()
@@ -39,9 +39,10 @@ pub async fn run(vault: &Vault, trigger: AutomationTrigger) -> laravel::Result<A
     .await
 }
 
-pub async fn inspect(vault: &Vault) -> laravel::Result<VaultLintReport> {
-    let notes = Note::query().order_by(Note::path.asc()).get().await?;
-    let links = NoteLink::query()
+pub async fn inspect(ctx: &VaultContext) -> laravel::Result<VaultLintReport> {
+    let vault = ctx.fs();
+    let notes = scope::notes(ctx).order_by(Note::path.asc()).get().await?;
+    let links = scope::links(ctx)
         .order_by(NoteLink::source_note_id.asc())
         .order_by(NoteLink::line.asc())
         .get()

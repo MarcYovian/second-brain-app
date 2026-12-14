@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, AutomationRun, AutomationStatus, AutomationTrigger, User};
+use app::models::{ApiToken, ApiTokenVault, AutomationRun, AutomationStatus, AutomationTrigger, User};
 use app::vault::{Vault, index_full_vault};
 use laravel::model::create;
 use laravel::testing::prelude::*;
@@ -18,42 +18,48 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_BOT_TOKEN", "")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[laravel::test(app = isolated_vault_app)]
 async fn daily_harvest_api_enforces_harvest_ability_and_deduplicates(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
 
     let (capture_plain, capture_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let capture_token = create!(ApiToken {
         user_id: user.id,
         name: "capture-only",
         token_hash: &capture_hash,
         abilities: json!(["capture"]),
     })
     .await?;
+    ApiTokenVault::grant(capture_token.id, ctx.id(), None).await?;
 
     let (harvest_plain, harvest_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let harvest_token = create!(ApiToken {
         user_id: user.id,
         name: "harvest-agent",
         token_hash: &harvest_hash,
         abilities: json!(["harvest"]),
     })
     .await?;
+    ApiTokenVault::grant(harvest_token.id, ctx.id(), None).await?;
 
     let payload = json!({
         "date": "2026-12-13",
@@ -131,25 +137,32 @@ async fn daily_harvest_api_enforces_harvest_ability_and_deduplicates(app: Applic
 #[laravel::test(app = isolated_vault_app)]
 async fn automations_page_requires_auth_and_renders_inertia_props(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
     vault.write_atomic(
         "00_raw/inbox/2026-12-13-idea.md",
         "---\ntitle: Idea\ntags:\n  - inbox\n---\n\nQuick inbox idea.\n",
         true,
     )?;
-    index_full_vault(&vault, true).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
 
     // Unauthenticated GET -> 302 redirect to /login
     app.get("/automations").await.assert_redirect_to("/login");
+    app.get("/v/personal/automations").await.assert_redirect_to("/login");
 
     // Unauthenticated POST -> 302 redirect to /login
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .form([("name", "vault:lint")])
         .await
         .assert_redirect_to("/login");
 
-    let user = User::factory().create().await?;
-
+    // Legacy GET /automations redirects to /v/personal/automations
     app.get("/automations")
+        .acting_as(&user)
+        .await
+        .assert_redirect_to("/v/personal/automations");
+
+    app.get("/v/personal/automations")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -168,6 +181,7 @@ async fn automations_page_requires_auth_and_renders_inertia_props(app: Applicati
 #[laravel::test(app = isolated_vault_app)]
 async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
     vault.write_atomic(
         "00_raw/inbox/2026-12-13-capture.md",
         "---\ntitle: Capture Topic\ntags:\n  - inbox\n---\n\nBody for synthesis.\n",
@@ -178,22 +192,21 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
         "---\ntitle: Overview\ntags:\n  - wiki\n---\n\nSee [[missing-target]].\n- [ ] Write docs [high]\n",
         true,
     )?;
-    index_full_vault(&vault, true).await?;
-
-    let user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
 
     // Unknown automation name rejected cleanly via JSON (422) and form (redirect back with errors)
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .acting_as(&user)
-        .from("/automations")
+        .from("/v/personal/automations")
         .json(json!({ "name": "unknown:job" }))
         .await
         .assert_unprocessable()
         .assert_invalid(&["name"]);
 
-    app.post("/automations")
+    app.post("/v/personal/automations")
         .acting_as(&user)
-        .from("/automations")
+        .from("/v/personal/automations")
         .form([("name", "unknown:job")])
         .await
         .assert_redirect_back_with_errors(&["name"]);
@@ -201,9 +214,9 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
     // Manual trigger for vault:lint, inbox:synthesize, review:weekly
     for automation_name in ["vault:lint", "inbox:synthesize", "review:weekly"] {
         let res = app
-            .post("/automations")
+            .post("/v/personal/automations")
             .acting_as(&user)
-            .from("/automations")
+            .from("/v/personal/automations")
             .form([("name", automation_name)])
             .follow_redirects()
             .await;
@@ -225,7 +238,7 @@ async fn automations_manual_trigger_runs_actions_and_rejects_unknown_names(app: 
     }
 
     // Verify inbox synthesis updated inbox_stats on Automations/Index
-    app.get("/automations")
+    app.get("/v/personal/automations")
         .acting_as(&user)
         .await
         .assert_ok()

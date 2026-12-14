@@ -1,0 +1,9 @@
+*.bak
+*.bak.*
+.env
+.env.*
+*.db
+*.sqlite
+.git_sync.lock
+.DS_Store
+Thumbs.db

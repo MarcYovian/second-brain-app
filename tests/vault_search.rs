@@ -21,16 +21,19 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[test]
@@ -123,6 +126,7 @@ fn chunk_markdown_splits_oversized_sections_cleanly() {
 #[laravel::test(app = isolated_vault_app)]
 async fn index_single_note_populates_embeddings_and_updates_or_cascades(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "02_wiki/concepts/rust.md",
@@ -130,7 +134,7 @@ async fn index_single_note_populates_embeddings_and_updates_or_cascades(_app: Ap
         true,
     )?;
 
-    let outcome = index_single_note(&vault, "02_wiki/concepts/rust.md", false).await?;
+    let outcome = index_single_note(&ctx, "02_wiki/concepts/rust.md", false).await?;
     let note_id = match outcome {
         app::vault::IndexOutcome::Indexed { note_id, chunks, .. } => {
             assert_eq!(chunks, 2);
@@ -164,7 +168,7 @@ async fn index_single_note_populates_embeddings_and_updates_or_cascades(_app: Ap
         "---\ntitle: Rust Ownership\n---\n# Summary\nOnly one chunk now.\n",
         true,
     )?;
-    index_single_note(&vault, "02_wiki/concepts/rust.md", false).await?;
+    index_single_note(&ctx, "02_wiki/concepts/rust.md", false).await?;
     assert_eq!(
         NoteChunk::query()
             .filter(NoteChunk::note_id.eq(note_id))
@@ -174,7 +178,7 @@ async fn index_single_note_populates_embeddings_and_updates_or_cascades(_app: Ap
     );
 
     // Removing note cascades to note_chunks.
-    assert!(remove_note("02_wiki/concepts/rust.md").await?);
+    assert!(remove_note(&ctx, "02_wiki/concepts/rust.md").await?);
     assert_eq!(
         NoteChunk::query()
             .filter(NoteChunk::note_id.eq(note_id))
@@ -189,6 +193,7 @@ async fn index_single_note_populates_embeddings_and_updates_or_cascades(_app: Ap
 #[laravel::test(app = isolated_vault_app)]
 async fn hybrid_and_simple_search_return_expected_hits(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "02_wiki/concepts/rust-ownership.md",
@@ -206,32 +211,32 @@ async fn hybrid_and_simple_search_return_expected_hits(app: Application) -> lara
         true,
     )?;
 
-    let summary = index_full_vault(&vault, false).await?;
+    let summary = index_full_vault(&ctx, false).await?;
     assert_eq!(summary.indexed, 3);
     assert_eq!(summary.chunks, 3);
 
     // Blank query returns empty without error.
-    assert!(hybrid_search("   ", 5, 0.5, None).await?.is_empty());
-    assert!(simple_search("   ", 5).await?.is_empty());
+    assert!(hybrid_search(&ctx, "   ", 5, 0.5, None).await?.is_empty());
+    assert!(simple_search(&ctx, "   ", 5).await?.is_empty());
 
     // Text mode (alpha = 0.0).
-    let text_hits = hybrid_search("docker", 5, 0.0, None).await?;
+    let text_hits = hybrid_search(&ctx, "docker", 5, 0.0, None).await?;
     assert_eq!(text_hits.len(), 1);
     assert_eq!(text_hits[0].path, "01_projects/docker-deploy.md");
     assert_eq!(text_hits[0].title, "Docker Compose Deploy");
 
     // Semantic mode (alpha = 1.0).
-    let semantic_hits = hybrid_search("memory safety garbage collector", 5, 1.0, Some(0.1)).await?;
+    let semantic_hits = hybrid_search(&ctx, "memory safety garbage collector", 5, 1.0, Some(0.1)).await?;
     assert!(!semantic_hits.is_empty());
     assert_eq!(semantic_hits[0].path, "02_wiki/concepts/rust-ownership.md");
 
     // Hybrid mode (alpha = 0.5).
-    let hybrid_hits = hybrid_search("nasi kecap", 5, 0.5, Some(0.1)).await?;
+    let hybrid_hits = hybrid_search(&ctx, "nasi kecap", 5, 0.5, Some(0.1)).await?;
     assert!(!hybrid_hits.is_empty());
     assert_eq!(hybrid_hits[0].path, "00_raw/inbox/nasi-goreng.md");
 
     // Simple case-insensitive substring search.
-    let simple_hits = simple_search("BAWANG PUTIH", 5).await?;
+    let simple_hits = simple_search(&ctx, "BAWANG PUTIH", 5).await?;
     assert_eq!(simple_hits.len(), 1);
     assert_eq!(simple_hits[0].path, "00_raw/inbox/nasi-goreng.md");
 
@@ -247,6 +252,7 @@ async fn hybrid_and_simple_search_return_expected_hits(app: Application) -> lara
 #[laravel::test(app = isolated_vault_app)]
 async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "01_projects/alpha.md",
@@ -264,21 +270,22 @@ async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> la
         true,
     )?;
 
-    index_full_vault(&vault, false).await?;
+    index_full_vault(&ctx, false).await?;
 
     // Exact tag match ignores leading '#'.
-    let exact_project = search_by_tag("#project", false).await?;
+    let exact_project = search_by_tag(&ctx, "#project", false).await?;
     let exact_paths: Vec<&str> = exact_project.iter().map(|n| n.path.as_str()).collect();
     assert_eq!(exact_paths, vec!["01_projects/alpha.md"]);
 
     // Nested tag match includes `project/web`.
-    let nested_project = search_by_tag("project", true).await?;
+    let nested_project = search_by_tag(&ctx, "project", true).await?;
     let mut nested_paths: Vec<&str> = nested_project.iter().map(|n| n.path.as_str()).collect();
     nested_paths.sort();
     assert_eq!(nested_paths, vec!["01_projects/alpha.md", "01_projects/beta.md"]);
 
     // Complex search: path_glob + frontmatter.
     let active_projects = complex_search(
+        &ctx,
         &ComplexFilter {
             path_glob: Some("01_projects/*.md".into()),
             frontmatter: Some(json!({ "status": "active" })),
@@ -292,6 +299,7 @@ async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> la
 
     // Complex search: regex + modified_within_days.
     let regex_notes = complex_search(
+        &ctx,
         &ComplexFilter {
             regex: Some("healthchecks".into()),
             modified_within_days: Some(7),
@@ -305,6 +313,7 @@ async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> la
 
     // Complex search: OR combining tag and regex.
     let or_notes = complex_search(
+        &ctx,
         &ComplexFilter {
             or: vec![
                 ComplexFilter {
@@ -327,6 +336,7 @@ async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> la
 
     // Complex search: AND combining path_glob and tag.
     let and_notes = complex_search(
+        &ctx,
         &ComplexFilter {
             and: vec![
                 ComplexFilter {

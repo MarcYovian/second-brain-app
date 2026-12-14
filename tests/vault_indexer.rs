@@ -21,21 +21,25 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[laravel::test(app = isolated_vault_app)]
 async fn full_vault_index_creates_notes_links_and_tasks(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let _ctx = app::testing::vault_context().await?;
 
     vault.write_atomic(
         "02_wiki/concepts/rust.md",
@@ -121,6 +125,7 @@ async fn full_vault_index_creates_notes_links_and_tasks(app: Application) -> lar
 #[laravel::test(app = isolated_vault_app)]
 async fn incremental_reindex_skips_unchanged_and_force_reindexes_all(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let _ctx = app::testing::vault_context().await?;
 
     vault.write_atomic("00_raw/a.md", "# Alpha\n- [ ] Task A", true)?;
     vault.write_atomic("00_raw/b.md", "# Beta\n- [ ] Task B", true)?;
@@ -162,11 +167,12 @@ async fn incremental_reindex_skips_unchanged_and_force_reindexes_all(app: Applic
 #[laravel::test(app = isolated_vault_app)]
 async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic("01_projects/a.md", "# A\nLinks to [[b]].\n- [ ] Task A", true)?;
     vault.write_atomic("01_projects/b.md", "# B\nLinks to [[a]].\n- [ ] Task B", true)?;
 
-    let first = index_full_vault(&vault, false).await?;
+    let first = index_full_vault(&ctx, false).await?;
     assert_eq!(first.indexed, 2);
     assert_eq!(first.chunks, 2);
     assert_eq!(first.links, 2);
@@ -174,7 +180,7 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
 
     // Delete b.md from disk and run full index; b should be pruned and its relations cascaded.
     vault.delete_file("01_projects/b.md", true)?;
-    let second = index_full_vault(&vault, false).await?;
+    let second = index_full_vault(&ctx, false).await?;
     assert_eq!(second.removed, 1);
     assert_eq!(second.chunks, 1);
     assert_eq!(second.links, 1);
@@ -193,8 +199,8 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
     assert_eq!(remaining_link.target_note_id, None);
 
     // Removing a.md directly removes the note and cascades its outgoing link and task.
-    assert!(remove_note("01_projects/a.md").await?);
-    assert!(!remove_note("01_projects/a.md").await?);
+    assert!(remove_note(&ctx, "01_projects/a.md").await?);
+    assert!(!remove_note(&ctx, "01_projects/a.md").await?);
     assert_eq!(Note::query().count().await?, 0);
     assert_eq!(NoteLink::query().count().await?, 0);
     assert_eq!(NoteTask::query().count().await?, 0);
@@ -205,9 +211,10 @@ async fn deleted_file_is_pruned_and_cascades_relations(_app: Application) -> lar
 #[laravel::test(app = isolated_vault_app)]
 async fn single_note_index_resolves_incoming_broken_links(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
 
     vault.write_atomic("00_raw/source.md", "# Source\nSee [[target]].", true)?;
-    let first = index_single_note(&vault, "00_raw/source.md", false).await?;
+    let first = index_single_note(&ctx, "00_raw/source.md", false).await?;
     assert!(matches!(
         first,
         IndexOutcome::Indexed {
@@ -221,7 +228,7 @@ async fn single_note_index_resolves_incoming_broken_links(_app: Application) -> 
     assert_eq!(link_before.target_note_id, None);
 
     vault.write_atomic("02_wiki/target.md", "# Target", true)?;
-    let second = index_single_note(&vault, "02_wiki/target.md", false).await?;
+    let second = index_single_note(&ctx, "02_wiki/target.md", false).await?;
     let target_id = match second {
         IndexOutcome::Indexed { note_id, .. } => note_id,
         IndexOutcome::Skipped { .. } => panic!("expected target note to be indexed"),
@@ -238,19 +245,21 @@ async fn note_events_dispatch_index_and_remove_jobs(_app: Application) -> larave
     let queue = queue::fake();
 
     NoteWritten {
+        vault_id: 42,
         path: "00_raw/inbox/idea.md".to_string(),
     }
     .dispatch()
     .await?;
 
     NoteDeleted {
+        vault_id: 42,
         path: "00_raw/inbox/old.md".to_string(),
     }
     .dispatch()
     .await?;
 
-    queue.assert_pushed_where::<IndexNote>(|job| job.path == "00_raw/inbox/idea.md");
-    queue.assert_pushed_where::<RemoveNote>(|job| job.path == "00_raw/inbox/old.md");
+    queue.assert_pushed_where::<IndexNote>(|job| job.vault_id == 42 && job.path == "00_raw/inbox/idea.md");
+    queue.assert_pushed_where::<RemoveNote>(|job| job.vault_id == 42 && job.path == "00_raw/inbox/old.md");
 
     Ok(())
 }
@@ -258,14 +267,21 @@ async fn note_events_dispatch_index_and_remove_jobs(_app: Application) -> larave
 #[laravel::test(app = isolated_vault_app)]
 async fn jobs_index_remove_and_rebuild_execute(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
     vault.write_atomic("03_daily/2026-12-12.md", "# Daily\n- [ ] Ship Fase 1", true)?;
 
-    app.job(RebuildIndex { force: false }).await.assert_succeeded();
+    app.job(RebuildIndex {
+        vault_id: ctx.id(),
+        force: false,
+    })
+    .await
+    .assert_succeeded();
     assert_eq!(Note::query().count().await?, 1);
     assert_eq!(NoteTask::query().count().await?, 1);
 
     vault.write_atomic("03_daily/2026-12-12.md", "# Daily\n- [x] Ship Fase 1", true)?;
     app.job(IndexNote {
+        vault_id: ctx.id(),
         path: "03_daily/2026-12-12.md".to_string(),
     })
     .await
@@ -275,6 +291,7 @@ async fn jobs_index_remove_and_rebuild_execute(app: Application) -> laravel::Res
     assert_eq!(task.status, TaskStatus::Done);
 
     app.job(RemoveNote {
+        vault_id: ctx.id(),
         path: "03_daily/2026-12-12.md".to_string(),
     })
     .await
@@ -287,12 +304,15 @@ async fn jobs_index_remove_and_rebuild_execute(app: Application) -> laravel::Res
 }
 
 #[laravel::test(app = isolated_vault_app)]
-async fn vault_watch_shuts_down_cleanly_on_interrupt(app: Application) {
+async fn vault_watch_shuts_down_cleanly_on_interrupt(app: Application) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
+    let _ctx = app::testing::vault_context().await?;
 
     app.command("vault:watch")
         .sends_signal(Signal::Interrupt)
         .await
         .assert_successful()
         .assert_error_output_contains("Vault watcher stopped.");
+
+    Ok(())
 }

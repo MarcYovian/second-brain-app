@@ -1,11 +1,12 @@
-use laravel::model::{Faker, HasMany, IntoCreate, create, factory, model};
+use laravel::model::{BelongsTo, Faker, HasMany, IntoCreate, create, factory, model};
 use laravel::time::Timestamp;
 
-use crate::models::{NoteChunk, NoteLink, NoteTask};
+use crate::models::{NoteChunk, NoteLink, NoteTask, VaultRecord};
 
 #[model]
 pub struct Note {
     pub id: i64,
+    pub vault_id: i64,
     pub path: String,
     pub title: String,
     pub folder: String,
@@ -17,6 +18,8 @@ pub struct Note {
     pub created_at: Timestamp,
     pub updated_at: Timestamp,
 
+    #[belongs_to(foreign_key = "vault_id")]
+    pub vault: BelongsTo<VaultRecord>,
     #[has_many]
     pub chunks: HasMany<NoteChunk>,
     #[has_many(foreign_key = "source_note_id")]
@@ -35,6 +38,7 @@ impl NoteFactory {
         let slug = fake.unique().slug();
 
         create!(Note {
+            vault_id: 0,
             path: format!("02_wiki/{slug}.md"),
             title: fake.sentence(),
             folder: "02_wiki",
@@ -44,5 +48,9 @@ impl NoteFactory {
             modified_at: laravel::now(),
             indexed_at: laravel::now(),
         })
+    }
+
+    pub fn in_vault(self, vault_id: i64) -> Self {
+        self.state(move |note, _| note.vault_id(vault_id))
     }
 }

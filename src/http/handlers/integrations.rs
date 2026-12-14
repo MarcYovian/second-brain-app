@@ -1,4 +1,5 @@
 use laravel::auth::Authenticated;
+use laravel::axum::Extension;
 use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
 use laravel::time::Timestamp;
@@ -8,6 +9,7 @@ use serde::Serialize;
 use crate::config::OAuthConfig;
 use crate::mcp::tools::list_schemas;
 use crate::models::{OAuthClient, User};
+use crate::vault::VaultContext;
 
 #[derive(Serialize)]
 struct IntegrationToolItem {
@@ -29,14 +31,17 @@ struct OAuthClientItem {
 
 pub async fn index(
     Authenticated(user): Authenticated<User>,
+    Extension(ctx): Extension<VaultContext>,
     oauth_config: Section<OAuthConfig>,
 ) -> laravel::Result<Page> {
+    let slug = ctx.slug();
     let app_url = url::to("/").trim_end_matches('/').to_string();
-    let mcp_endpoint = url::to("/api/mcp");
-    let capture_endpoint = url::to("/api/v1/captures");
-    let web_clip_endpoint = url::to("/api/v1/web-clips");
+    let mcp_endpoint = url::to(&format!("/api/v/{slug}/mcp"));
+    let capture_endpoint = url::to(&format!("/api/v/{slug}/captures"));
+    let web_clip_endpoint = url::to(&format!("/api/v/{slug}/web-clips"));
+    let daily_harvest_endpoint = url::to(&format!("/api/v/{slug}/daily-harvests"));
     let telegram_webhook_endpoint = url::to("/api/v1/webhooks/telegram");
-    let oauth_metadata_url = url::to("/.well-known/oauth-protected-resource/api/mcp");
+    let oauth_metadata_url = url::to(&format!("/.well-known/oauth-protected-resource/api/v/{slug}/mcp"));
     let oauth_allow_dcr = oauth_config.allow_dcr;
 
     let tools: Vec<IntegrationToolItem> = list_schemas()
@@ -79,6 +84,7 @@ pub async fn index(
             mcp_endpoint,
             capture_endpoint,
             web_clip_endpoint,
+            daily_harvest_endpoint,
             telegram_webhook_endpoint,
             oauth_metadata_url,
             oauth_allow_dcr,

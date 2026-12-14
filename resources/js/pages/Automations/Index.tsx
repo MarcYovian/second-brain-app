@@ -15,6 +15,7 @@ import {
 import { Fragment, useMemo, useState } from 'react';
 
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { AutomationStatus, AutomationTrigger, AutomationsIndexProps } from '../../types';
 
 function statusBadgeClass(status: AutomationStatus | null): string {
@@ -84,6 +85,7 @@ function formatDuration(startedAt: string, finishedAt: string | null): string {
 }
 
 export default function AutomationsIndex({ runs, inbox_stats, automations }: AutomationsIndexProps) {
+    const currentVault = useCurrentVault();
     const [runningName, setRunningName] = useState<string | null>(null);
     const [nameFilter, setNameFilter] = useState<string>('all');
     const [statusFilter, setStatusFilter] = useState<string>('all');
@@ -112,7 +114,7 @@ export default function AutomationsIndex({ runs, inbox_stats, automations }: Aut
     function handleRunNow(name: string) {
         setRunningName(name);
         router.post(
-            '/automations',
+            vaultPath('/automations', currentVault),
             { name },
             {
                 preserveScroll: true,

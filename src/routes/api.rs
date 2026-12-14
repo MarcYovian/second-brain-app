@@ -6,12 +6,46 @@ use serde_json::json;
 use crate::http::guards::ApiTokens;
 use crate::http::handlers::{captures, daily_harvests, mcp, telegram_webhooks, web_clips};
 use crate::http::middleware::{
-    McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, TelegramSecret,
+    McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, ResolveVault, TelegramSecret,
+    throttle_vault_harvest, throttle_vault_mcp,
 };
 
 pub fn routes(route: &mut Router) {
     route.get("/version", async || Json(json!({ "laravel": laravel::VERSION })));
 
+    // Per-vault API routes (/api/v/{slug}/...)
+    route
+        .prefix("/v/{slug}")
+        .middleware((
+            McpWwwAuthenticate,
+            Authenticate::via::<ApiTokens>(),
+            ResolveVault,
+            RequireMcpAbility,
+            throttle_vault_mcp,
+        ))
+        .group(|route| {
+            route.post("/mcp", mcp::store_vault);
+            route.get("/mcp", mcp::show);
+        });
+
+    route
+        .prefix("/v/{slug}")
+        .middleware((Authenticate::via::<ApiTokens>(), ResolveVault, RequireCaptureAbility))
+        .group(|route| {
+            route.post("/captures", captures::store_vault);
+            route.post("/web-clips", web_clips::store_vault);
+        });
+
+    route
+        .post("/v/{slug}/daily-harvests", daily_harvests::store_vault)
+        .middleware((
+            Authenticate::via::<ApiTokens>(),
+            ResolveVault,
+            RequireHarvestAbility,
+            throttle_vault_harvest,
+        ));
+
+    // Legacy single-grant compatibility routes
     route
         .prefix("/v1")
         .middleware((Authenticate::via::<ApiTokens>(), RequireCaptureAbility))

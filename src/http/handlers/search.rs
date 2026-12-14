@@ -1,7 +1,8 @@
+use laravel::axum::Extension;
 use laravel::prelude::*;
 use serde_json::json;
 
-use crate::vault::hybrid_search;
+use crate::vault::{VaultContext, hybrid_search};
 
 const DEFAULT_LIMIT: usize = 15;
 const MAX_LIMIT: usize = 50;
@@ -14,7 +15,10 @@ pub struct SearchQueryParams {
     pub limit: Option<usize>,
 }
 
-pub async fn index(Query(params): Query<SearchQueryParams>) -> laravel::Result<Json<serde_json::Value>> {
+pub async fn index(
+    Extension(ctx): Extension<VaultContext>,
+    Query(params): Query<SearchQueryParams>,
+) -> laravel::Result<Json<serde_json::Value>> {
     let query_str = params.q.unwrap_or_default().trim().to_string();
     let limit = params.limit.unwrap_or(DEFAULT_LIMIT).clamp(1, MAX_LIMIT);
 
@@ -31,7 +35,7 @@ pub async fn index(Query(params): Query<SearchQueryParams>) -> laravel::Result<J
         _ => ("hybrid", 0.5),
     };
 
-    let results = hybrid_search(&query_str, limit, alpha, None).await?;
+    let results = hybrid_search(&ctx, &query_str, limit, alpha, None).await?;
 
     Ok(Json(json!({
         "query": query_str,

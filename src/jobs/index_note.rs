@@ -1,19 +1,21 @@
 use laravel::queue::{Queueable, job};
 
-use crate::config::VaultConfig;
-use crate::vault::{Vault, index_single_note};
+use crate::vault::index_single_note;
 
-#[derive(Queueable)]
+use super::{default_vault_id, resolve_job_vault_context};
+
+#[derive(Queueable, serde::Deserialize)]
 pub struct IndexNote {
+    #[serde(default = "default_vault_id")]
+    pub vault_id: i64,
     pub path: String,
 }
 
 #[job(tries = 3)]
 impl IndexNote {
     async fn handle(self) -> laravel::Result<()> {
-        let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-        let vault = Vault::new(&vault_path)?;
-        index_single_note(&vault, &self.path, false).await?;
+        let ctx = resolve_job_vault_context(self.vault_id).await?;
+        index_single_note(&ctx, &self.path, false).await?;
         Ok(())
     }
 }

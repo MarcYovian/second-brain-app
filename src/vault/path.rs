@@ -35,6 +35,12 @@ pub enum VaultError {
 
     #[error("lock failed: {0}")]
     LockFailed(String),
+
+    #[error("invalid vault slug: {0}")]
+    InvalidSlug(String),
+
+    #[error("vault provisioning failed: {0}")]
+    ProvisionFailed(String),
 }
 
 /// Normalized relative UTF-8 path inside a vault using `/` separators.

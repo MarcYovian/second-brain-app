@@ -37,6 +37,7 @@ pub enum AutomationStatus {
 #[model(table = "automation_runs")]
 pub struct AutomationRun {
     pub id: i64,
+    pub vault_id: Option<i64>,
     pub name: String,
     pub trigger: AutomationTrigger,
     pub status: AutomationStatus,
@@ -51,13 +52,19 @@ pub struct AutomationRun {
 }
 
 /// Record an automation run lifecycle around an async operation returning `(summary, output)`.
-pub async fn record_run<F, Fut>(name: &str, trigger: AutomationTrigger, f: F) -> laravel::Result<AutomationRun>
+pub async fn record_run<F, Fut>(
+    vault_id: Option<i64>,
+    name: &str,
+    trigger: AutomationTrigger,
+    f: F,
+) -> laravel::Result<AutomationRun>
 where
     F: FnOnce() -> Fut,
     Fut: Future<Output = laravel::Result<(String, String)>>,
 {
     let started_at = laravel::now().timestamp();
     let mut run = create!(AutomationRun {
+        vault_id,
         name,
         trigger,
         status: AutomationStatus::Running,

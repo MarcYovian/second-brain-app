@@ -174,7 +174,7 @@ jobs:
             LOG_LEVEL: info
             DB_CONNECTION: postgres
             DATABASE_URL: postgres://postgres:password@127.0.0.1:5432/second_brain
-            VAULT_PATH: /tmp/sb-ci-e2e-vault
+            VAULTS_ROOT: /tmp/sb-ci-e2e-vaults
             FASTEMBED_CACHE_PATH: /tmp/fastembed_cache
             ORT_DYLIB_PATH: /tmp/onnxruntime/lib/libonnxruntime.so
             SESSION_DRIVER: database
@@ -258,9 +258,10 @@ jobs:
                   echo "E2E_EMAIL=ci-e2e@example.com" >> "$GITHUB_ENV"
                   echo "E2E_PASSWORD=${E2E_PASSWORD}" >> "$GITHUB_ENV"
 
-                  mkdir -p /tmp/fastembed_cache /tmp/sb-ci-e2e-vault/notes /tmp/sb-ci-e2e-vault/01_projects /tmp/sb-ci-e2e-vault/02_wiki
+                  rm -rf /tmp/sb-ci-e2e-vaults
+                  mkdir -p /tmp/fastembed_cache /tmp/sb-ci-e2e-vaults/personal/notes /tmp/sb-ci-e2e-vaults/personal/01_projects /tmp/sb-ci-e2e-vaults/personal/02_wiki
 
-                  cat <<'EOF' > /tmp/sb-ci-e2e-vault/notes/rust.md
+                  cat <<'EOF' > /tmp/sb-ci-e2e-vaults/personal/notes/rust.md
                   ---
                   title: Rust Memory Safety
                   tags: [rust, systems]
@@ -275,7 +276,7 @@ jobs:
                   - [x] Setup clippy pedantic lints
                   EOF
 
-                  cat <<'EOF' > /tmp/sb-ci-e2e-vault/notes/obsidian.md
+                  cat <<'EOF' > /tmp/sb-ci-e2e-vaults/personal/notes/obsidian.md
                   ---
                   title: Obsidian Knowledge Graph
                   tags: [obsidian, pkm, rust]
@@ -288,7 +289,7 @@ jobs:
                   Wikilinks such as [[notes/rust]] connect thoughts across #pkm and #systems notes.
                   EOF
 
-                  cat <<'EOF' > /tmp/sb-ci-e2e-vault/01_projects/second-brain.md
+                  cat <<'EOF' > /tmp/sb-ci-e2e-vaults/personal/01_projects/second-brain.md
                   ---
                   title: Second Brain Launch
                   tags: [project, launch]
@@ -302,15 +303,27 @@ jobs:
                   - [/] Audit security test matrix
                   EOF
 
-            - name: Run migrations, seed user/token, and index vault
+            - name: Run migrations, seed user/vaults/tokens, and index vaults
               run: |
                   set -euo pipefail
                   ./target/debug/second-brain-app migrate --force
                   ./target/debug/second-brain-app user:create --email="${E2E_EMAIL}" --name="CI E2E" --password="${E2E_PASSWORD}"
-                  MCP_OUT=$(./target/debug/second-brain-app token:create --email="${E2E_EMAIL}" --name="ci-mcp" --abilities="mcp")
-                  MCP_TOKEN=$(printf '%s\n' "$MCP_OUT" | grep -oE '[A-Za-z0-9]{32,}' | tail -n 1)
-                  echo "::add-mask::${MCP_TOKEN}"
-                  echo "E2E_MCP_TOKEN=${MCP_TOKEN}" >> "$GITHUB_ENV"
+                  ./target/debug/second-brain-app vault:adopt --slug personal --path personal --name "Personal" --kind personal --default
+                  ./target/debug/second-brain-app vault:create --name "Kantor" --slug kantor --kind work
+
+                  MCP_OUT_A=$(./target/debug/second-brain-app token:create --email="${E2E_EMAIL}" --name="ci-mcp-personal" --abilities="mcp" --vault="personal")
+                  MCP_TOKEN_A=$(printf '%s\n' "$MCP_OUT_A" | grep -oE '[A-Za-z0-9]{32,}' | tail -n 1)
+                  echo "::add-mask::${MCP_TOKEN_A}"
+                  echo "E2E_MCP_TOKEN=${MCP_TOKEN_A}" >> "$GITHUB_ENV"
+                  echo "E2E_MCP_TOKEN_A=${MCP_TOKEN_A}" >> "$GITHUB_ENV"
+                  echo "E2E_MCP_SLUG_A=personal" >> "$GITHUB_ENV"
+
+                  MCP_OUT_B=$(./target/debug/second-brain-app token:create --email="${E2E_EMAIL}" --name="ci-mcp-kantor" --abilities="mcp" --vault="kantor")
+                  MCP_TOKEN_B=$(printf '%s\n' "$MCP_OUT_B" | grep -oE '[A-Za-z0-9]{32,}' | tail -n 1)
+                  echo "::add-mask::${MCP_TOKEN_B}"
+                  echo "E2E_MCP_TOKEN_B=${MCP_TOKEN_B}" >> "$GITHUB_ENV"
+                  echo "E2E_MCP_SLUG_B=kantor" >> "$GITHUB_ENV"
+
                   ./target/debug/second-brain-app vault:index --force
 
             - name: Run Playwright and MCP SDK E2E suite

@@ -4,6 +4,10 @@ use laravel::config::Section;
 
 #[derive(Debug, Clone, Section)]
 pub struct VaultConfig {
+    #[env("VAULTS_ROOT", default = "/vaults")]
+    pub vaults_root: PathBuf,
+
+    /// Bootstrap fallback path used only for initial adoption and legacy test setup.
     #[env("VAULT_PATH", default = "/vault")]
     pub path: PathBuf,
 

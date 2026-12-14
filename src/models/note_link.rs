@@ -6,6 +6,7 @@ use crate::models::Note;
 #[model]
 pub struct NoteLink {
     pub id: i64,
+    pub vault_id: i64,
     pub source_note_id: i64,
     pub target_path: String,
     pub target_note_id: Option<i64>,

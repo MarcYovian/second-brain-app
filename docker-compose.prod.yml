@@ -1,14 +1,30 @@
-# Production override for SSH deploy key mounting (ADR-004 / D19).
+# Production override for SSH deploy key mounting (ADR-004 / D19, ADR-006 multi-vault).
 # Usage: docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+# Each service inherits VAULTS_ROOT=/vaults and ${VAULTS_HOST_ROOT:-./vaults}:/vaults from docker-compose.yml.
 services:
     app:
+        environment:
+            VAULTS_ROOT: /vaults
         volumes:
+            - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
             - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro
 
     queue:
+        environment:
+            VAULTS_ROOT: /vaults
         volumes:
+            - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
             - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro
 
     scheduler:
+        environment:
+            VAULTS_ROOT: /vaults
         volumes:
+            - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
             - ${VAULT_SSH_DIR:-./.ssh}:/home/appuser/.ssh:ro
+
+    watcher:
+        environment:
+            VAULTS_ROOT: /vaults
+        volumes:
+            - ${VAULTS_HOST_ROOT:-./vaults}:/vaults

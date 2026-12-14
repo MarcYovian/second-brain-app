@@ -4,10 +4,10 @@ use laravel::time::civil::Date;
 use serde::{Deserialize, Serialize};
 use serde_yaml_ng::{Mapping, Value};
 
-use crate::models::{AutomationTrigger, record_run};
+use crate::models::AutomationTrigger;
 use crate::vault::{
-    PatchMode, PeriodType, Vault, VaultError, extract_sections, index_single_note, patch_markdown, periodic_note_path,
-    serialize_frontmatter,
+    PatchMode, PeriodType, VaultContext, VaultError, extract_sections, index_single_note, patch_markdown,
+    periodic_note_path, scope, serialize_frontmatter,
 };
 
 const HARVEST_HEADING: &str = "## Harvested Activity";
@@ -36,16 +36,20 @@ pub struct HarvestResult {
 }
 
 /// Merge and deduplicate harvested activity items into `03_daily/YYYY-MM-DD.md` (manual trigger).
-pub async fn run(vault: &Vault, input: HarvestInput) -> laravel::Result<HarvestResult> {
-    harvest(vault, input, AutomationTrigger::Manual).await
+pub async fn run(ctx: &VaultContext, input: HarvestInput) -> laravel::Result<HarvestResult> {
+    harvest(ctx, input, AutomationTrigger::Manual).await
 }
 
 /// Merge and deduplicate harvested activity items into `03_daily/YYYY-MM-DD.md`, recording an automation run.
-pub async fn harvest(vault: &Vault, input: HarvestInput, trigger: AutomationTrigger) -> laravel::Result<HarvestResult> {
+pub async fn harvest(
+    ctx: &VaultContext,
+    input: HarvestInput,
+    trigger: AutomationTrigger,
+) -> laravel::Result<HarvestResult> {
     let mut result_holder: Option<HarvestResult> = None;
 
-    record_run("daily:harvest", trigger, || async {
-        let res = apply_harvest(vault, input).await?;
+    scope::record_vault_run(ctx, "daily:harvest", trigger, || async {
+        let res = apply_harvest(ctx, input).await?;
         let summary = format!(
             "Harvested {} item(s) into {} ({} duplicate(s) skipped, {} total)",
             res.added_count, res.path, res.skipped_duplicates, res.total_items
@@ -59,7 +63,8 @@ pub async fn harvest(vault: &Vault, input: HarvestInput, trigger: AutomationTrig
     result_holder.ok_or_else(|| laravel::Error::msg("harvest result missing after run"))
 }
 
-async fn apply_harvest(vault: &Vault, input: HarvestInput) -> laravel::Result<HarvestResult> {
+async fn apply_harvest(ctx: &VaultContext, input: HarvestInput) -> laravel::Result<HarvestResult> {
+    let vault = ctx.fs();
     let date = resolve_harvest_date(input.date.as_deref())?;
     let daily_vp = periodic_note_path(PeriodType::Daily, date);
     let path = daily_vp.as_str().to_string();
@@ -146,7 +151,7 @@ async fn apply_harvest(vault: &Vault, input: HarvestInput) -> laravel::Result<Ha
         };
 
         vault.write_atomic(&path, &updated, true)?;
-        index_single_note(vault, &path, false).await?;
+        index_single_note(ctx, &path, false).await?;
     }
 
     Ok(HarvestResult {

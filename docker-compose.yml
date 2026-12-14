@@ -11,13 +11,14 @@ x-app: &app
     environment:
         SERVER_HOST: 0.0.0.0
         SERVER_PORT: '8000'
-        VAULT_PATH: /vault
+        VAULTS_ROOT: /vaults
+        # VAULT_PATH: /vault  # legacy single-vault fallback for pre-multi-vault migration only
         FASTEMBED_CACHE_PATH: /fastembed_cache
         ORT_DYLIB_PATH: /usr/local/lib/libonnxruntime.so
     volumes:
         - app_storage:/app/storage
         - fastembed_cache:/fastembed_cache
-        - ${VAULT_HOST_PATH:-./vault}:/vault
+        - ${VAULTS_HOST_ROOT:-./vaults}:/vaults
     networks:
         - second_brain_net
 
