@@ -10,6 +10,7 @@ publish = false
 name = "app"
 
 [dependencies]
+base64 = "0.22"
 fastembed = { version = "7.8.2", default-features = false, features = [
     "onnx",
     "ort-load-dynamic",

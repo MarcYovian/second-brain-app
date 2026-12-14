@@ -1,8 +1,13 @@
+use laravel::auth::Authenticated;
+use laravel::config::Section;
 use laravel::inertia::{self, Page, props};
+use laravel::time::Timestamp;
 use laravel::url;
 use serde::Serialize;
 
+use crate::config::OAuthConfig;
 use crate::mcp::tools::list_schemas;
+use crate::models::{OAuthClient, User};
 
 #[derive(Serialize)]
 struct IntegrationToolItem {
@@ -10,12 +15,29 @@ struct IntegrationToolItem {
     description: &'static str,
 }
 
-pub async fn index() -> Page {
+#[derive(Serialize)]
+struct OAuthClientItem {
+    id: i64,
+    name: String,
+    client_id: String,
+    redirect_uris: Vec<String>,
+    is_public: bool,
+    is_dynamic: bool,
+    last_used_at: Option<Timestamp>,
+    created_at: Timestamp,
+}
+
+pub async fn index(
+    Authenticated(user): Authenticated<User>,
+    oauth_config: Section<OAuthConfig>,
+) -> laravel::Result<Page> {
     let app_url = url::to("/").trim_end_matches('/').to_string();
     let mcp_endpoint = url::to("/api/mcp");
     let capture_endpoint = url::to("/api/v1/captures");
     let web_clip_endpoint = url::to("/api/v1/web-clips");
     let telegram_webhook_endpoint = url::to("/api/v1/webhooks/telegram");
+    let oauth_metadata_url = url::to("/.well-known/oauth-protected-resource/api/mcp");
+    let oauth_allow_dcr = oauth_config.allow_dcr;
 
     let tools: Vec<IntegrationToolItem> = list_schemas()
         .into_iter()
@@ -25,7 +47,32 @@ pub async fn index() -> Page {
         })
         .collect();
 
-    inertia::render(
+    let client_rows = OAuthClient::query()
+        .filter(OAuthClient::user_id.eq(user.id))
+        .order_by(OAuthClient::created_at.desc())
+        .order_by(OAuthClient::id.desc())
+        .get()
+        .await?;
+
+    let oauth_clients: Vec<OAuthClientItem> = client_rows
+        .into_iter()
+        .map(|client| {
+            let redirect_uris = client.redirect_uri_list();
+            let is_public = client.client_secret_hash.is_none();
+            OAuthClientItem {
+                id: client.id,
+                name: client.name,
+                client_id: client.client_id,
+                redirect_uris,
+                is_public,
+                is_dynamic: client.is_dynamic,
+                last_used_at: client.last_used_at,
+                created_at: client.created_at,
+            }
+        })
+        .collect();
+
+    Ok(inertia::render(
         "Integrations/Index",
         props! {
             app_url,
@@ -33,7 +80,10 @@ pub async fn index() -> Page {
             capture_endpoint,
             web_clip_endpoint,
             telegram_webhook_endpoint,
+            oauth_metadata_url,
+            oauth_allow_dcr,
+            oauth_clients,
             tools,
         },
-    )
+    ))
 }
