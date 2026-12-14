@@ -1,5 +1,5 @@
 import { Head, useForm } from '@inertiajs/react';
-import { BrainCircuit, Check, Globe, ShieldCheck, X } from 'lucide-react';
+import { BrainCircuit, Check, Database, Globe, ShieldCheck, X } from 'lucide-react';
 import { useState } from 'react';
 
 import type { OAuthAuthorizeProps } from '../../types';
@@ -14,6 +14,7 @@ export default function OAuthAuthorize({
     code_challenge_method,
     resource,
     mcp_endpoint,
+    vault,
 }: OAuthAuthorizeProps) {
     const [pendingDecision, setPendingDecision] = useState<'approve' | 'deny' | null>(null);
 
@@ -67,6 +68,28 @@ export default function OAuthAuthorize({
                                 client_id: {client_id}
                             </p>
                         </div>
+
+                        {vault && (
+                            <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
+                                <span className="text-[11px] font-medium tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
+                                    Target Vault
+                                </span>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                                    <Database className="h-4 w-4 shrink-0 text-violet-500 dark:text-violet-400" />
+                                    <span className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                        {vault.name}
+                                    </span>
+                                    <code className="rounded bg-zinc-200/80 px-1.5 py-0.5 font-mono text-[11px] text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300">
+                                        {vault.slug}
+                                    </code>
+                                    {vault.kind && (
+                                        <span className="rounded bg-violet-500/12 px-1.5 py-0.5 font-mono text-[10px] font-medium text-violet-700 uppercase dark:text-violet-300">
+                                            {vault.kind}
+                                        </span>
+                                    )}
+                                </div>
+                            </div>
+                        )}
 
                         <div className="border-t border-zinc-200 pt-3 dark:border-zinc-800">
                             <span className="text-[11px] font-medium tracking-wide text-zinc-500 uppercase dark:text-zinc-400">

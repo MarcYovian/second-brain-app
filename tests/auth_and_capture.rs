@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use app::actions::{capture_telegram, capture_text, capture_web_clip};
 use app::config::VaultConfig;
 use app::jobs::IndexNote;
-use app::models::{ApiToken, User};
+use app::models::{ApiToken, ApiTokenVault, User};
 use app::vault::{Vault, frontmatter_to_json, parse_frontmatter};
 use laravel::hash;
 use laravel::model::create;
@@ -23,26 +23,32 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn telegram_configured_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_WEBHOOK_SECRET", "super-secret-telegram-hook")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "123456789")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 #[laravel::test]
@@ -87,6 +93,7 @@ async fn api_token_helpers_check_hashes_abilities_and_expiry(_app: Application) 
 async fn bearer_guard_enforces_header_only_expiry_and_abilities(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let ctx = app::testing::vault_context().await?;
 
     let (capture_plain, capture_hash) = ApiToken::generate_token();
     let capture_token = create!(ApiToken {
@@ -96,16 +103,18 @@ async fn bearer_guard_enforces_header_only_expiry_and_abilities(app: Application
         abilities: json!(["capture"]),
     })
     .await?;
+    ApiTokenVault::grant(capture_token.id, ctx.id(), None).await?;
     assert!(capture_token.last_used_at.is_none());
 
     let (mcp_plain, mcp_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let mcp_token = create!(ApiToken {
         user_id: user.id,
         name: "mcp-only",
         token_hash: &mcp_hash,
         abilities: json!(["mcp"]),
     })
     .await?;
+    ApiTokenVault::grant(mcp_token.id, ctx.id(), None).await?;
 
     let (expired_plain, expired_hash) = ApiToken::generate_token();
     create!(ApiToken {
@@ -229,6 +238,7 @@ async fn telegram_webhook_rejects_when_secret_unconfigured(app: Application) -> 
 #[laravel::test(app = telegram_configured_app)]
 async fn telegram_webhook_verifies_secret_allowed_chat_and_captures(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let _ctx = app::testing::vault_context().await?;
 
     // Missing or wrong secret -> 403
     app.post("/api/v1/webhooks/telegram")
@@ -307,16 +317,17 @@ async fn telegram_webhook_verifies_secret_allowed_chat_and_captures(app: Applica
 #[laravel::test(app = isolated_vault_app)]
 async fn capture_actions_write_atomic_notes_directly(_app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
     let _queue = queue::fake();
 
-    let text_res = capture_text(&vault, "Direct Note", "Body text", &["alpha".into()]).await?;
+    let text_res = capture_text(&ctx, "Direct Note", "Body text", &["alpha".into()]).await?;
     assert!(vault.read_file(&text_res.path)?.contains("Body text"));
 
-    let clip_res = capture_web_clip(&vault, "https://rust-lang.org", None, "Clipped content", &[]).await?;
+    let clip_res = capture_web_clip(&ctx, "https://rust-lang.org", None, "Clipped content", &[]).await?;
     assert!(clip_res.path.starts_with("00_raw/web/"));
     assert_eq!(clip_res.title, "rust-lang.org");
 
-    let tg_res = capture_telegram(&vault, "Voice memo transcript", Some("botuser"), Some(77)).await?;
+    let tg_res = capture_telegram(&ctx, "Voice memo transcript", Some("botuser"), Some(77)).await?;
     assert!(tg_res.path.ends_with("-telegram-77.md"));
     assert_eq!(tg_res.tags, vec!["telegram", "inbox"]);
 
@@ -367,8 +378,10 @@ async fn console_user_and_token_create_commands_work(app: Application) -> larave
     assert_eq!(user.name, "Alice");
     assert!(hash::check("password123", &user.password).await);
 
+    let _ctx = app::testing::vault_context().await?;
+
     let cmd = app
-        .command("token:create --email=alice@example.com --name=cli --abilities=mcp,capture")
+        .command("token:create --email=alice@example.com --name=cli --abilities=mcp,capture --vault=personal")
         .await;
     cmd.assert_successful();
 
@@ -382,7 +395,7 @@ async fn console_user_and_token_create_commands_work(app: Application) -> larave
     assert!(stored.has_ability("mcp"));
     assert!(stored.has_ability("capture"));
 
-    // Verify generated token actually authenticates HTTP capture route
+    // Verify generated token actually authenticates HTTP capture route without manual grant patching
     app.post("/api/v1/captures")
         .header("Authorization", format!("Bearer {plain_token}"))
         .json(json!({ "title": "From CLI token", "text": "Works!" }))

@@ -17,6 +17,7 @@ import { useMemo, useState } from 'react';
 import MarkdownView from '../../components/MarkdownView';
 import NoteTree from '../../components/NoteTree';
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { NoteTreeItem, NotesShowProps, TaskStatus } from '../../types';
 
 function deriveFolder(path: string): string {
@@ -43,6 +44,7 @@ export default function NotesShow({
     tasks,
     note_map,
 }: NotesShowProps) {
+    const currentVault = useCurrentVault();
     const [confirmDelete, setConfirmDelete] = useState(false);
     const [deleting, setDeleting] = useState(false);
 
@@ -59,13 +61,17 @@ export default function NotesShow({
 
     function handleDelete() {
         setDeleting(true);
-        router.delete(`/notes/${note.id}`, {
+        router.delete(vaultPath(`/notes/${note.id}`, currentVault), {
             onFinish: () => setDeleting(false),
         });
     }
 
     function cycleTaskStatus(taskId: number, currentStatus: TaskStatus) {
-        router.put(`/tasks/${taskId}`, { status: nextTaskStatus(currentStatus) }, { preserveScroll: true });
+        router.put(
+            vaultPath(`/tasks/${taskId}`, currentVault),
+            { status: nextTaskStatus(currentStatus) },
+            { preserveScroll: true },
+        );
     }
 
     return (
@@ -88,7 +94,7 @@ export default function NotesShow({
                         <div className="flex flex-wrap items-start justify-between gap-4">
                             <div className="min-w-0 space-y-1.5">
                                 <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-                                    <Link href="/notes" className="hover:text-violet-500">
+                                    <Link href={vaultPath('/notes', currentVault)} className="hover:text-violet-500">
                                         Notes
                                     </Link>
                                     <span>/</span>
@@ -105,7 +111,7 @@ export default function NotesShow({
                                         {note.tags.map((tag) => (
                                             <Link
                                                 key={tag}
-                                                href={`/notes?tag=${encodeURIComponent(tag)}`}
+                                                href={vaultPath(`/notes?tag=${encodeURIComponent(tag)}`, currentVault)}
                                                 className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-xs font-medium text-emerald-700 hover:bg-emerald-500/20 dark:text-emerald-300"
                                             >
                                                 <Tag className="h-3 w-3" />
@@ -118,7 +124,7 @@ export default function NotesShow({
 
                             <div className="flex flex-wrap items-center gap-2">
                                 <Link
-                                    href={`/notes/${note.id}/edit`}
+                                    href={vaultPath(`/notes/${note.id}/edit`, currentVault)}
                                     className="inline-flex items-center gap-1.5 rounded-lg bg-violet-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-violet-500"
                                 >
                                     <Edit3 className="h-3.5 w-3.5" />
@@ -215,7 +221,7 @@ export default function NotesShow({
                                         className="rounded-lg border border-zinc-100 p-2 dark:border-zinc-800"
                                     >
                                         <Link
-                                            href={`/notes/${link.source_note_id}`}
+                                            href={vaultPath(`/notes/${link.source_note_id}`, currentVault)}
                                             className="text-xs font-semibold text-violet-600 hover:underline dark:text-violet-400"
                                         >
                                             {link.source_title}
@@ -245,7 +251,7 @@ export default function NotesShow({
                                     <li key={link.id} className="text-xs">
                                         {link.target_note_id ? (
                                             <Link
-                                                href={`/notes/${link.target_note_id}`}
+                                                href={vaultPath(`/notes/${link.target_note_id}`, currentVault)}
                                                 className="inline-flex items-center gap-1 font-medium text-violet-600 hover:underline dark:text-violet-400"
                                             >
                                                 <span>{link.target_title || link.target_path}</span>

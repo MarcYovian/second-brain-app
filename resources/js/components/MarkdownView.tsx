@@ -3,7 +3,8 @@ import DOMPurify from 'dompurify';
 import { marked } from 'marked';
 import { useMemo } from 'react';
 
-import type { NoteMapItem } from '../types';
+import { useCurrentVault, vaultPath } from '../lib/vaultRoutes';
+import type { NoteMapItem, VaultSummary } from '../types';
 
 interface MarkdownViewProps {
     content: string;
@@ -66,7 +67,7 @@ function resolveWikilinkTarget(target: string, noteMap: NoteMapItem[]): NoteMapI
     );
 }
 
-function preprocessObsidianSyntax(markdown: string, noteMap: NoteMapItem[]): string {
+function preprocessObsidianSyntax(markdown: string, noteMap: NoteMapItem[], currentVault: VaultSummary | null): string {
     // Split out fenced code blocks and inline code spans so we do not rewrite inside code.
     const segments = markdown.split(/(```[\s\S]*?```|`[^`\n]+`)/g);
     return segments
@@ -83,17 +84,17 @@ function preprocessObsidianSyntax(markdown: string, noteMap: NoteMapItem[]): str
                 const label = escapeHtml((rawAlias || rawTarget).trim());
                 const resolved = resolveWikilinkTarget(rawTarget, noteMap);
                 if (resolved) {
-                    return `<a href="/notes/${resolved.id}" data-inertia-note-id="${resolved.id}" class="sb-wikilink">${label}</a>`;
+                    const href = vaultPath(`/notes/${resolved.id}`, currentVault);
+                    return `<a href="${href}" data-inertia-note-id="${resolved.id}" class="sb-wikilink">${label}</a>`;
                 }
                 return `<span class="sb-wikilink-unresolved" title="Unresolved note: ${escapeHtml(rawTarget.trim())}">${label}</span>`;
             });
 
             // Highlight inline #tags (not headings at start of line with space, and not hex colors inside words)
-            return withLinks.replace(
-                /(^|[\s(])#([a-zA-Z][a-zA-Z0-9_-]{0,48})/g,
-                (_m, prefix: string, tag: string) =>
-                    `${prefix}<a href="/notes?tag=${encodeURIComponent(tag)}" data-inertia-tag="${escapeHtml(tag)}" class="sb-inline-tag">#${escapeHtml(tag)}</a>`,
-            );
+            return withLinks.replace(/(^|[\s(])#([a-zA-Z][a-zA-Z0-9_-]{0,48})/g, (_m, prefix: string, tag: string) => {
+                const tagHref = vaultPath(`/notes?tag=${encodeURIComponent(tag)}`, currentVault);
+                return `${prefix}<a href="${tagHref}" data-inertia-tag="${escapeHtml(tag)}" class="sb-inline-tag">#${escapeHtml(tag)}</a>`;
+            });
         })
         .join('');
 }
@@ -117,9 +118,10 @@ export default function MarkdownView({
     noteMap = [],
     showFrontmatter = true,
 }: MarkdownViewProps) {
+    const currentVault = useCurrentVault();
     const { sanitizedHtml, metadataEntries } = useMemo(() => {
         const { body, fallbackMeta } = stripFrontmatterBlock(content);
-        const preprocessed = preprocessObsidianSyntax(body, noteMap);
+        const preprocessed = preprocessObsidianSyntax(body, noteMap, currentVault);
         const rawHtml = marked.parse(preprocessed, { async: false, gfm: true });
         const cleanHtml = DOMPurify.sanitize(rawHtml, {
             USE_PROFILES: { html: true },
@@ -138,7 +140,7 @@ export default function MarkdownView({
         });
 
         return { sanitizedHtml: cleanHtml, metadataEntries: entries };
-    }, [content, frontmatter, noteMap]);
+    }, [content, frontmatter, noteMap, currentVault]);
 
     function handleClick(event: React.MouseEvent<HTMLDivElement>) {
         const target = event.target as HTMLElement | null;
@@ -152,13 +154,13 @@ export default function MarkdownView({
         const noteId = anchor.getAttribute('data-inertia-note-id');
         if (noteId) {
             event.preventDefault();
-            router.visit(`/notes/${noteId}`);
+            router.visit(vaultPath(`/notes/${noteId}`, currentVault));
             return;
         }
         const tag = anchor.getAttribute('data-inertia-tag');
         if (tag) {
             event.preventDefault();
-            router.visit(`/notes?tag=${encodeURIComponent(tag)}`);
+            router.visit(vaultPath(`/notes?tag=${encodeURIComponent(tag)}`, currentVault));
         }
     }
 

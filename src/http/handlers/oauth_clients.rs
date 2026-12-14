@@ -1,11 +1,12 @@
 use laravel::auth::Authenticated;
+use laravel::http::HeaderMap;
 use laravel::inertia;
 use laravel::model::create;
 use laravel::prelude::*;
 use laravel::validation::invalid;
 use serde_json::json;
 
-use crate::http::handlers::integrations;
+use crate::http::handlers::vaults::redirect_to_default_vault_path;
 use crate::models::{ApiToken, OAuthClient, OAuthRefreshToken, User, is_valid_redirect_uri};
 
 #[laravel::input]
@@ -45,6 +46,7 @@ fn parse_redirect_uris(raw: &str) -> Result<Vec<String>, &'static str> {
 
 pub async fn store(
     Authenticated(user): Authenticated<User>,
+    headers: HeaderMap,
     Valid(input): Valid<StoreOAuthClientInput>,
 ) -> laravel::Result<Redirect> {
     let clean_name = input.name.trim();
@@ -87,10 +89,14 @@ pub async fn store(
         "OAuth MCP client created. Copy the client secret now; it will not be shown again.",
     )?;
 
-    Ok(redirect!(integrations::index))
+    redirect_to_integrations(&user, &headers).await
 }
 
-pub async fn destroy(Authenticated(user): Authenticated<User>, oauth_client: OAuthClient) -> laravel::Result<Redirect> {
+pub async fn destroy(
+    Authenticated(user): Authenticated<User>,
+    headers: HeaderMap,
+    oauth_client: OAuthClient,
+) -> laravel::Result<Redirect> {
     if oauth_client.user_id != user.id {
         return Err(laravel::abort(403));
     }
@@ -114,5 +120,19 @@ pub async fn destroy(Authenticated(user): Authenticated<User>, oauth_client: OAu
         .await?;
 
     inertia::flash("toast", "OAuth MCP client revoked.")?;
-    Ok(redirect!(integrations::index))
+    redirect_to_integrations(&user, &headers).await
+}
+
+async fn redirect_to_integrations(user: &User, headers: &HeaderMap) -> laravel::Result<Redirect> {
+    if let Some(referer) = headers.get("referer").and_then(|v| v.to_str().ok())
+        && let Some(idx) = referer.find("/v/")
+    {
+        let tail = &referer[idx..];
+        let path = tail.split('?').next().unwrap_or(tail);
+        if path.ends_with("/integrations") {
+            return Ok(Redirect::to(path));
+        }
+    }
+
+    redirect_to_default_vault_path(user, "/integrations").await
 }

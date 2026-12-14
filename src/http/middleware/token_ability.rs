@@ -3,6 +3,7 @@ use laravel::prelude::*;
 use serde_json::json;
 
 use crate::http::guards::current_token_has_ability;
+use crate::vault::VaultContext;
 
 /// Middleware requiring the authenticated API token to have a specific ability.
 #[derive(Debug, Clone, Copy)]
@@ -45,7 +46,12 @@ impl Middleware for RequireHarvestAbility {
 }
 
 async fn require_ability_response(request: Request, next: Next, ability: &str) -> laravel::Result<Response> {
-    if !current_token_has_ability(ability) {
+    let allowed = match request.extension::<VaultContext>() {
+        Some(ctx) => ctx.has_ability(ability),
+        None => current_token_has_ability(ability),
+    };
+
+    if !allowed {
         return Ok((
             StatusCode::FORBIDDEN,
             Json(json!({ "message": format!("Token lacks required ability: {ability}") })),

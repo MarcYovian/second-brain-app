@@ -2,7 +2,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, AutomationRun, Note, NoteChunk, NoteLink, NoteTask, TaskStatus, User};
+use app::models::{ApiToken, ApiTokenVault, AutomationRun, Note, NoteChunk, NoteLink, NoteTask, TaskStatus, User};
 use app::vault::{DEFAULT_MAX_CHUNK_CHARS, Vault, index_full_vault};
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -22,26 +22,32 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn telegram_configured_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("TELEGRAM_WEBHOOK_SECRET", "super-secret-telegram-hook")
         .with_env("TELEGRAM_ALLOWED_CHAT_ID", "123456789")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 async fn create_token_with_expiry(
@@ -50,6 +56,7 @@ async fn create_token_with_expiry(
     abilities: Value,
     expires_at: Option<laravel::time::Timestamp>,
 ) -> laravel::Result<(String, ApiToken)> {
+    let ctx = app::testing::vault_context().await?;
     let (plain, hash) = ApiToken::generate_token();
     let model = match expires_at {
         Some(exp) => {
@@ -72,6 +79,7 @@ async fn create_token_with_expiry(
             .await?
         }
     };
+    ApiTokenVault::grant(model.id, ctx.id(), None).await?;
     Ok((plain, model))
 }
 
@@ -265,13 +273,18 @@ async fn csrf_rejects_cross_site_web_mutations_but_allows_stateless_api_routes(
     app: Application,
 ) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    let user = User::factory().create().await?;
+    let user = create!(User::factory() {
+        email: "csrf-session@example.com",
+        password: "csrf-password-123",
+    })
+    .await?;
+    let _ctx = app::testing::vault_context().await?;
     let (_, token_row) = create_token_with_expiry(&user, "user-tok", json!(["mcp"]), None).await?;
     let (mcp_token, _) = create_token_with_expiry(&user, "mcp", json!(["mcp"]), None).await?;
     let (capture_token, _) = create_token_with_expiry(&user, "cap", json!(["capture"]), None).await?;
 
-    // Cross-site POST /notes without CSRF token -> 403 with X-CSRF-Error: token-mismatch
-    app.post("/notes")
+    // Cross-site POST /v/personal/notes without CSRF token -> 403 with X-CSRF-Error: token-mismatch
+    app.post("/v/personal/notes")
         .acting_as(&user)
         .header("sec-fetch-site", "cross-site")
         .form([("path", "02_wiki/csrf-test.md"), ("content", "should fail")])
@@ -290,8 +303,8 @@ async fn csrf_rejects_cross_site_web_mutations_but_allows_stateless_api_routes(
         .assert_header("x-csrf-error", "token-mismatch");
     assert!(ApiToken::find(token_row.id).await?.is_some());
 
-    // Cross-site POST /automations without CSRF token -> 403
-    app.post("/automations")
+    // Cross-site POST /v/personal/automations without CSRF token -> 403
+    app.post("/v/personal/automations")
         .acting_as(&user)
         .header("sec-fetch-site", "cross-site")
         .form([("name", "vault:lint")])
@@ -308,25 +321,17 @@ async fn csrf_rejects_cross_site_web_mutations_but_allows_stateless_api_routes(
         .assert_forbidden()
         .assert_header("x-csrf-error", "token-mismatch");
 
-    // Cross-site POST /notes WITH valid session cookie + X-CSRF-TOKEN header succeeds
-    let session_user = create!(User::factory() {
-        email: "csrf-session@example.com",
-        password: "csrf-password-123",
-    })
-    .await?;
+    // Cross-site POST /v/personal/notes WITH valid session cookie + X-CSRF-TOKEN header succeeds
     let logged_in = app
         .post("/login")
-        .form([
-            ("email", session_user.email.as_str()),
-            ("password", "csrf-password-123"),
-        ])
+        .form([("email", user.email.as_str()), ("password", "csrf-password-123")])
         .await;
     logged_in.assert_redirect_to("/");
 
-    let page = app.get("/notes/create").with_cookies_from(&logged_in).await;
+    let page = app.get("/v/personal/notes/create").with_cookies_from(&logged_in).await;
     page.assert_ok();
     let csrf_token = page.cookie("XSRF-TOKEN").expect("XSRF-TOKEN cookie present");
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .with_cookies_from(&page)
         .header("sec-fetch-site", "cross-site")
         .header("x-csrf-token", &csrf_token)
@@ -599,10 +604,10 @@ async fn telegram_webhook_rejects_missing_wrong_prefix_secrets_and_disallowed_ch
 #[laravel::test(app = isolated_vault_app)]
 async fn web_notes_rejects_traversal_hidden_git_empty_and_duplicate_paths(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    vault.write_atomic("02_wiki/existing.md", "# Existing\nSafe note.\n", true)?;
-    index_full_vault(&vault, true).await?;
-
     let user = User::factory().create().await?;
+    vault.write_atomic("02_wiki/existing.md", "# Existing\nSafe note.\n", true)?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
 
     let invalid_paths = [
         "../escape.md",
@@ -621,9 +626,9 @@ async fn web_notes_rejects_traversal_hidden_git_empty_and_duplicate_paths(app: A
 
     for bad_path in invalid_paths {
         // JSON submission -> 422 validation error on "path"
-        app.post("/notes")
+        app.post("/v/personal/notes")
             .acting_as(&user)
-            .from("/notes/create")
+            .from("/v/personal/notes/create")
             .json(json!({
                 "path": bad_path,
                 "title": "Bad Note",
@@ -634,9 +639,9 @@ async fn web_notes_rejects_traversal_hidden_git_empty_and_duplicate_paths(app: A
             .assert_invalid(&["path"]);
 
         // Form submission -> redirect back with validation error on "path"
-        app.post("/notes")
+        app.post("/v/personal/notes")
             .acting_as(&user)
-            .from("/notes/create")
+            .from("/v/personal/notes/create")
             .form([
                 ("path", bad_path),
                 ("title", "Bad Note"),
@@ -817,7 +822,7 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
 
     // 1. Unicode / emoji / Indonesian note title, tags, and content via web & API capture
     let unicode_content = "---\ntitle: Catatan Arsitektur Otak Kedua 🚀\ntags:\n  - catatan-harian\n  - ide/sistem\n  - 🧠\n---\n\n# Ringkasan Sistem\nPemikiran terdistribusi dengan Rust & PostgreSQL 💡.\n- [ ] Uji ketahanan indeksasi [high]\n";
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
         .form([("path", "02_wiki/catatan-otak-kedua"), ("content", unicode_content)])
         .await
@@ -841,7 +846,7 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         .assert_created();
 
     // 2. Empty markdown file indexed and viewed without 500
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
         .form([("path", "02_wiki/empty-note"), ("content", "")])
         .await
@@ -858,7 +863,7 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         .await?;
     assert_eq!(empty_chunks, 0);
 
-    app.get(format!("/notes/{}", empty_note.id))
+    app.get(format!("/v/personal/notes/{}", empty_note.id))
         .acting_as(&user)
         .await
         .assert_ok()
@@ -885,7 +890,7 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         large_body.len()
     );
 
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
         .form([("path", "02_wiki/large-spec"), ("content", large_body.as_str())])
         .await
@@ -911,14 +916,17 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
     }
 
     // 4. 404 for nonexistent note & task IDs
-    app.get("/notes/999999").acting_as(&user).await.assert_not_found();
-    app.put("/tasks/999999")
+    app.get("/v/personal/notes/999999")
+        .acting_as(&user)
+        .await
+        .assert_not_found();
+    app.put("/v/personal/tasks/999999")
         .acting_as(&user)
         .json(json!({ "status": "done" }))
         .await
         .assert_not_found();
 
-    // 5. Invalid PUT /tasks/{id} status rejected cleanly without corrupting markdown file
+    // 5. Invalid PUT /v/personal/tasks/{id} status rejected cleanly without corrupting markdown file
     let task = NoteTask::query()
         .filter(NoteTask::note_id.eq(unicode_note.id))
         .first()
@@ -926,17 +934,17 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         .expect("task exists");
     let before_disk = vault.read_file("02_wiki/catatan-otak-kedua.md")?;
 
-    app.put(format!("/tasks/{}", task.id))
+    app.put(format!("/v/personal/tasks/{}", task.id))
         .acting_as(&user)
-        .from("/tasks")
+        .from("/v/personal/tasks")
         .json(json!({ "status": "bogus" }))
         .await
         .assert_unprocessable()
         .assert_invalid(&["status"]);
 
-    app.put(format!("/tasks/{}", task.id))
+    app.put(format!("/v/personal/tasks/{}", task.id))
         .acting_as(&user)
-        .from("/tasks")
+        .from("/v/personal/tasks")
         .form([("status", "bogus")])
         .await
         .assert_redirect_back_with_errors(&["status"]);
@@ -970,8 +978,12 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
             .all(|p| !p.as_str().starts_with("03_daily/"))
     );
 
-    // 7. GET /search edge cases: empty q, SQL/regex metacharacters, invalid mode -> zero 500s
-    for empty_uri in ["/search", "/search?q=", "/search?q=%20%20%20"] {
+    // 7. GET /v/personal/search edge cases: empty q, SQL/regex metacharacters, invalid mode -> zero 500s
+    for empty_uri in [
+        "/v/personal/search",
+        "/v/personal/search?q=",
+        "/v/personal/search?q=%20%20%20",
+    ] {
         let res = app.get(empty_uri).acting_as(&user).await;
         res.assert_ok();
         assert_eq!(res.json()["results"], json!([]));
@@ -989,7 +1001,11 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
     ];
     for mode in ["text", "semantic", "hybrid", "bogus", ""] {
         for q in tricky_queries {
-            let url = format!("/search?q={}&mode={}&limit=0", percent_encode(q), percent_encode(mode));
+            let url = format!(
+                "/v/personal/search?q={}&mode={}&limit=0",
+                percent_encode(q),
+                percent_encode(mode)
+            );
             let res = app.get(url).acting_as(&user).await;
             let status = res.status();
             assert!(
@@ -1002,19 +1018,22 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
 
     // Confirm tail marker in large note and Indonesian query both hit in text mode
     let tail_hit = app
-        .get("/search?q=QUANTUM_LEAP_TAIL_MARKER&mode=text")
+        .get("/v/personal/search?q=QUANTUM_LEAP_TAIL_MARKER&mode=text")
         .acting_as(&user)
         .await;
     tail_hit.assert_ok();
     assert!(!tail_hit.json()["results"].as_array().expect("results").is_empty());
 
-    let id_hit = app.get("/search?q=terdistribusi&mode=text").acting_as(&user).await;
+    let id_hit = app
+        .get("/v/personal/search?q=terdistribusi&mode=text")
+        .acting_as(&user)
+        .await;
     id_hit.assert_ok();
     assert!(!id_hit.json()["results"].as_array().expect("results").is_empty());
 
     // 8. Boundary/malformed edge probes (must NOT 500)
-    // 8a. Non-numeric limit on GET /search (must NOT 500)
-    let bad_limit_res = app.get("/search?q=rust&limit=abc").acting_as(&user).await;
+    // 8a. Non-numeric limit on GET /v/personal/search (must NOT 500)
+    let bad_limit_res = app.get("/v/personal/search?q=rust&limit=abc").acting_as(&user).await;
     assert!(
         !bad_limit_res.status().is_server_error(),
         "invalid limit query triggered 500: {} {}",
@@ -1043,10 +1062,10 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         .assert_unprocessable()
         .assert_invalid(&["url"]);
 
-    // 8c. Malformed YAML frontmatter on POST /notes and PUT /notes/{id} -> 422, zero files written/corrupted
-    app.post("/notes")
+    // 8c. Malformed YAML frontmatter on POST /v/personal/notes and PUT /v/personal/notes/{id} -> 422, zero files written/corrupted
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .json(json!({
             "path": "02_wiki/bad-yaml",
             "title": "Valid Title",
@@ -1056,9 +1075,9 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
         .assert_unprocessable()
         .assert_invalid(&["content"]);
 
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .json(json!({
             "path": "02_wiki/bad-yaml",
             "content": "---\n- not-a-mapping\n---\n\nBody.\n"
@@ -1069,9 +1088,9 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
     assert!(vault.read_file("02_wiki/bad-yaml.md").is_err());
 
     let before_empty = vault.read_file("02_wiki/empty-note.md")?;
-    app.put(format!("/notes/{}", empty_note.id))
+    app.put(format!("/v/personal/notes/{}", empty_note.id))
         .acting_as(&user)
-        .from(&format!("/notes/{}/edit", empty_note.id))
+        .from(&format!("/v/personal/notes/{}/edit", empty_note.id))
         .json(json!({ "content": "---\nbad: [unclosed\n---\n\nBody.\n" }))
         .await
         .assert_unprocessable()
@@ -1080,9 +1099,9 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
 
     // 8d. Oversized path (> 255 chars) rejected cleanly with 422
     let oversized_path = format!("02_wiki/{}", "p".repeat(250));
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .json(json!({
             "path": oversized_path,
             "content": "Should be rejected"
@@ -1095,9 +1114,9 @@ async fn content_boundary_unicode_large_note_404_and_search_edge_cases(app: Appl
     let long_title = "T".repeat(300);
     let long_heading = "H".repeat(300);
     let long_link = "L".repeat(300);
-    app.post("/notes")
+    app.post("/v/personal/notes")
         .acting_as(&user)
-        .from("/notes/create")
+        .from("/v/personal/notes/create")
         .form([
             ("path", "02_wiki/long-headers"),
             ("title", long_title.as_str()),

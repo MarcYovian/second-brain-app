@@ -1,9 +1,9 @@
 use laravel::console::{Console, command};
 
 use crate::actions::vault_lint as vault_lint_action;
-use crate::config::VaultConfig;
 use crate::models::AutomationTrigger;
-use crate::vault::Vault;
+
+use super::run_for_vaults;
 
 /// Lint the vault for frontmatter, missing INDEX.md, broken links, orphans, and stale projects.
 #[command("vault:lint")]
@@ -11,15 +11,27 @@ pub async fn vault_lint(
     /// Mark this run as manually triggered.
     #[arg(long)]
     manual: bool,
+    /// Target a single active vault by slug (defaults to all active vaults).
+    #[arg(long)]
+    vault: Option<String>,
     console: &mut Console,
-) -> laravel::Result<()> {
-    let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&vault_path)?;
+) -> laravel::Result<u8> {
     let trigger = AutomationTrigger::from_manual_flag(manual);
-    let run = vault_lint_action::run(&vault, trigger).await?;
+    let status = run_for_vaults(
+        vault.as_deref(),
+        false,
+        "No active vaults configured.",
+        console,
+        |ctx| async move {
+            let run = vault_lint_action::run(&ctx, trigger).await?;
+            Ok(vec![format!("[{}] {}", ctx.slug(), run.summary)])
+        },
+    )
+    .await?;
 
-    console.line(&run.summary);
-    console.success("Vault lint completed.");
+    if status == 0 {
+        console.success("Vault lint completed.");
+    }
 
-    Ok(())
+    Ok(status)
 }

@@ -1,7 +1,8 @@
 use laravel::console::{Console, command};
 
-use crate::config::VaultConfig;
-use crate::vault::{Vault, index_full_vault};
+use crate::vault::index_full_vault;
+
+use super::run_for_vaults;
 
 /// Rebuild or incrementally synchronize the vault markdown index in PostgreSQL.
 #[command("vault:index")]
@@ -9,18 +10,35 @@ pub async fn vault_index(
     /// Re-index every markdown file even when its content hash is unchanged.
     #[arg(long)]
     force: bool,
+    /// Target a single active vault by slug (defaults to all active vaults).
+    #[arg(long)]
+    vault: Option<String>,
     console: &mut Console,
-) -> laravel::Result<()> {
-    let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&vault_path)?;
+) -> laravel::Result<u8> {
+    let status = run_for_vaults(
+        vault.as_deref(),
+        false,
+        "No active vaults configured.",
+        console,
+        |ctx| async move {
+            let summary = index_full_vault(&ctx, force).await?;
+            Ok(vec![format!(
+                "[{}] Indexed: {}, Skipped: {}, Removed: {}, Chunks: {}, Links: {}, Tasks: {}",
+                ctx.slug(),
+                summary.indexed,
+                summary.skipped,
+                summary.removed,
+                summary.chunks,
+                summary.links,
+                summary.tasks
+            )])
+        },
+    )
+    .await?;
 
-    let summary = index_full_vault(&vault, force).await?;
+    if status == 0 {
+        console.success("Vault index synchronized.");
+    }
 
-    console.line(format!(
-        "Indexed: {}, Skipped: {}, Removed: {}, Chunks: {}, Links: {}, Tasks: {}",
-        summary.indexed, summary.skipped, summary.removed, summary.chunks, summary.links, summary.tasks
-    ));
-    console.success("Vault index synchronized.");
-
-    Ok(())
+    Ok(status)
 }

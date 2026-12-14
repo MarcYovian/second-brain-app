@@ -132,7 +132,13 @@ async fn put_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, Rp
     };
 
     let path = vp.to_string();
-    if let Err(err) = (NoteWritten { path: path.clone() }).dispatch().await {
+    if let Err(err) = (NoteWritten {
+        vault_id: ctx.vault.id(),
+        path: path.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteWritten: {err}")));
     }
 
@@ -158,7 +164,13 @@ async fn append_content(ctx: ToolContext, args: Value) -> Result<CallToolResult,
     };
 
     let path = vp.to_string();
-    if let Err(err) = (NoteWritten { path: path.clone() }).dispatch().await {
+    if let Err(err) = (NoteWritten {
+        vault_id: ctx.vault.id(),
+        path: path.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteWritten: {err}")));
     }
 
@@ -201,7 +213,13 @@ async fn patch_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
     };
 
     let path = vp.to_string();
-    if let Err(err) = (NoteWritten { path: path.clone() }).dispatch().await {
+    if let Err(err) = (NoteWritten {
+        vault_id: ctx.vault.id(),
+        path: path.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteWritten: {err}")));
     }
 
@@ -233,7 +251,13 @@ async fn delete_file(ctx: ToolContext, args: Value) -> Result<CallToolResult, Rp
     };
 
     let path = vp.to_string();
-    if let Err(err) = (NoteDeleted { path: path.clone() }).dispatch().await {
+    if let Err(err) = (NoteDeleted {
+        vault_id: ctx.vault.id(),
+        path: path.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteDeleted: {err}")));
     }
 
@@ -268,10 +292,22 @@ async fn move_file(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcE
     let src = src_vp.to_string();
     let dst = dst_vp.to_string();
 
-    if let Err(err) = (NoteDeleted { path: src.clone() }).dispatch().await {
+    if let Err(err) = (NoteDeleted {
+        vault_id: ctx.vault.id(),
+        path: src.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteDeleted: {err}")));
     }
-    if let Err(err) = (NoteWritten { path: dst.clone() }).dispatch().await {
+    if let Err(err) = (NoteWritten {
+        vault_id: ctx.vault.id(),
+        path: dst.clone(),
+    })
+    .dispatch()
+    .await
+    {
         return Ok(CallToolResult::error(format!("failed to dispatch NoteWritten: {err}")));
     }
 

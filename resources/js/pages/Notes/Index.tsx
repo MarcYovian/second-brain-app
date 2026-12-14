@@ -5,9 +5,11 @@ import type { FormEvent } from 'react';
 
 import NoteTree from '../../components/NoteTree';
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { NotesIndexProps } from '../../types';
 
 export default function NotesIndex({ notes, all_notes_tree, folders, tags, filters }: NotesIndexProps) {
+    const currentVault = useCurrentVault();
     const [q, setQ] = useState(filters.q ?? '');
     const [folder, setFolder] = useState(filters.folder ?? '');
     const [tag, setTag] = useState(filters.tag ?? '');
@@ -26,7 +28,7 @@ export default function NotesIndex({ notes, all_notes_tree, folders, tags, filte
         if (nextTag) {
             params.tag = nextTag;
         }
-        router.get('/notes', params, { preserveState: true, replace: true });
+        router.get(vaultPath('/notes', currentVault), params, { preserveState: true, replace: true });
     }
 
     function handleSearchSubmit(event: FormEvent<HTMLFormElement>) {
@@ -38,7 +40,7 @@ export default function NotesIndex({ notes, all_notes_tree, folders, tags, filte
         setQ('');
         setFolder('');
         setTag('');
-        router.get('/notes', {}, { preserveState: true, replace: true });
+        router.get(vaultPath('/notes', currentVault), {}, { preserveState: true, replace: true });
     }
 
     const hasFilters = Boolean(filters.q || filters.folder || filters.tag);
@@ -71,11 +73,12 @@ export default function NotesIndex({ notes, all_notes_tree, folders, tags, filte
                             </p>
                         </div>
                         <Link
-                            href={
+                            href={vaultPath(
                                 filters.folder
                                     ? `/notes/create?folder=${encodeURIComponent(filters.folder)}`
-                                    : '/notes/create'
-                            }
+                                    : '/notes/create',
+                                currentVault,
+                            )}
                             className="inline-flex items-center gap-2 rounded-lg bg-violet-600 px-3.5 py-2 text-sm font-medium text-white transition hover:bg-violet-500"
                         >
                             <FilePlus2 className="h-4 w-4" />
@@ -165,7 +168,7 @@ export default function NotesIndex({ notes, all_notes_tree, folders, tags, filte
                             {notes.map((note) => (
                                 <Link
                                     key={note.id}
-                                    href={`/notes/${note.id}`}
+                                    href={vaultPath(`/notes/${note.id}`, currentVault)}
                                     className="group flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 transition hover:border-violet-500/50 dark:border-zinc-800 dark:bg-zinc-900/70"
                                 >
                                     <div>

@@ -1,5 +1,7 @@
 use laravel::db::{self, Condition};
 
+use crate::vault::{VaultContext, scope};
+
 pub mod api_tokens;
 pub mod automation_runs;
 pub mod captures;
@@ -18,6 +20,7 @@ pub mod sessions;
 pub mod tasks;
 pub mod telegram_webhooks;
 pub mod vault_syncs;
+pub mod vaults;
 pub mod web_clips;
 
 pub(crate) fn tags_from_json(value: &serde_json::Value) -> Vec<String> {
@@ -27,15 +30,8 @@ pub(crate) fn tags_from_json(value: &serde_json::Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-pub(crate) async fn distinct_note_folders() -> laravel::Result<Vec<String>> {
-    let folders: Vec<String> = db::table("notes")
-        .select(["folder"])
-        .distinct()
-        .order_by("folder")
-        .get()
-        .await?;
-
-    Ok(folders.into_iter().filter(|f| !f.is_empty()).collect())
+pub(crate) async fn distinct_note_folders(ctx: &VaultContext) -> laravel::Result<Vec<String>> {
+    scope::distinct_note_folders(ctx).await
 }
 
 pub(crate) fn escape_like_pattern(raw: &str) -> String {

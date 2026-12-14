@@ -4,7 +4,7 @@ use std::process::Command;
 
 use app::config::VaultConfig;
 use app::jobs::RebuildIndex;
-use app::models::{ApiToken, User};
+use app::models::{ApiToken, ApiTokenVault, User};
 use app::vault::{Vault, VaultError};
 use laravel::http::StatusCode;
 use laravel::model::create;
@@ -23,27 +23,32 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 async fn create_token(user: &User, name: &str, abilities: Value) -> laravel::Result<String> {
+    let ctx = app::testing::vault_context().await?;
     let (plain, hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let token = create!(ApiToken {
         user_id: user.id,
         name,
         token_hash: &hash,
         abilities,
     })
     .await?;
+    ApiTokenVault::grant(token.id, ctx.id(), None).await?;
     Ok(plain)
 }
 
@@ -151,7 +156,13 @@ async fn mcp_auth_protocol_and_tool_list_contract(app: Application) -> laravel::
     .await;
     assert_eq!(init_res["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(init_res["result"]["capabilities"]["tools"]["listChanged"], false);
-    assert_eq!(init_res["result"]["serverInfo"]["name"], "second-brain-app");
+    assert_eq!(init_res["result"]["serverInfo"]["name"], "second-brain:personal");
+    assert!(
+        init_res["result"]["instructions"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("Vault: Personal (personal).")
+    );
 
     let fallback_init = mcp_call(
         &app,

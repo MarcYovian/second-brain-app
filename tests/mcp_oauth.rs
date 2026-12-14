@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use app::config::VaultConfig;
-use app::models::{ApiToken, OAuthClient, OAuthRefreshToken, User};
+use app::models::{ApiToken, ApiTokenVault, OAuthClient, OAuthRefreshToken, User};
 use app::vault::{Vault, index_full_vault};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -25,28 +25,34 @@ impl Drop for VaultGuard {
 
 fn isolated_vault_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
         .with_env("APP_URL", "https://brain.example.com")
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("OAUTH_ALLOW_DCR", "false")
         .create()
 }
 
 fn dcr_enabled_app() -> Application {
     let dir = TempDir::new().expect("create temp vault");
-    let path = dir.keep();
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
     app::testing::configure()
         .with_env("APP_URL", "https://brain.example.com")
-        .with_env("VAULT_PATH", path.to_string_lossy().as_ref())
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
         .with_env("OAUTH_ALLOW_DCR", "true")
         .create()
 }
 
 fn test_vault() -> (Vault, VaultGuard) {
-    let root = laravel::config().section::<VaultConfig>().path.clone();
-    let vault = Vault::new(&root).expect("open isolated vault");
-    (vault, VaultGuard(root))
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let vault = Vault::new(&cfg.path).expect("open isolated vault");
+    (vault, VaultGuard(cfg.vaults_root))
 }
 
 fn pkce_challenge(verifier: &str) -> String {
@@ -71,7 +77,8 @@ async fn seed_note(vault: &Vault) -> laravel::Result<()> {
         "---\ntitle: MCP OAuth Verification\ntags:\n  - security\n---\n\nOAuth 2.1 works with Second Brain.\n",
         true,
     )?;
-    index_full_vault(vault, true).await?;
+    let ctx = app::testing::vault_context().await?;
+    index_full_vault(&ctx, true).await?;
     Ok(())
 }
 
@@ -81,6 +88,7 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 ) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     // Unauthenticated POST /api/mcp returns 401 with RFC 9728 WWW-Authenticate header.
     let res = app
@@ -159,18 +167,20 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 #[laravel::test(app = isolated_vault_app)]
 async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: Application) -> laravel::Result<()> {
     let (vault, _guard) = test_vault();
-    seed_note(&vault).await?;
     let user = User::factory().create().await?;
+    seed_note(&vault).await?;
 
     // Static Bearer Token backward-compatibility check.
+    let ctx = app::testing::vault_context().await?;
     let (static_plain, static_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let static_token = create!(ApiToken {
         user_id: user.id,
         name: "cli-static",
         token_hash: &static_hash,
         abilities: json!(["mcp"]),
     })
     .await?;
+    ApiTokenVault::grant(static_token.id, ctx.id(), None).await?;
 
     let static_mcp = app
         .post("/api/mcp")
@@ -188,10 +198,10 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
         .acting_as(&user)
         .form([("name", "Gemini Web"), ("redirect_uris", GEMINI_REDIRECT_URI)])
         .await
-        .assert_redirect_to("/integrations");
+        .assert_redirect_to("/v/personal/integrations");
 
     // Confirm Integrations page exposes registered OAuth client and flash secret was generated.
-    app.get("/integrations")
+    app.get("/v/personal/integrations")
         .acting_as(&user)
         .await
         .assert_ok()
@@ -377,7 +387,7 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
     app.delete(format!("/oauth-clients/{}", created_client.id))
         .acting_as(&user)
         .await
-        .assert_redirect_to("/integrations");
+        .assert_redirect_to("/v/personal/integrations");
 
     app.post("/api/mcp")
         .token(&access_token_2)
@@ -402,6 +412,7 @@ async fn oauth_security_validations_block_pkce_redirect_secret_and_resource_atta
 ) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     let (client_id, secret_pair) = OAuthClient::generate_credentials(true);
     let (client_secret, secret_hash) = secret_pair.expect("secret");
@@ -502,6 +513,7 @@ async fn oauth_security_validations_block_pkce_redirect_secret_and_resource_atta
 async fn dcr_endpoint_works_when_explicitly_enabled(app: Application) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
+    let _ctx = app::testing::vault_context().await?;
 
     let meta = app.get("/.well-known/oauth-authorization-server").await;
     meta.assert_ok();

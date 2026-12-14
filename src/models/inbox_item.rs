@@ -16,6 +16,7 @@ pub enum InboxItemStatus {
 #[model(table = "inbox_items")]
 pub struct InboxItem {
     pub id: i64,
+    pub vault_id: i64,
     pub note_id: i64,
     #[default]
     pub status: InboxItemStatus,

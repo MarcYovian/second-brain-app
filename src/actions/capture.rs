@@ -6,7 +6,7 @@ use serde::Serialize;
 use serde_yaml_ng::{Mapping, Value};
 
 use crate::events::NoteWritten;
-use crate::vault::{Vault, VaultError, serialize_frontmatter};
+use crate::vault::{VaultContext, VaultError, serialize_frontmatter};
 
 const MAX_SLUG_CHARS: usize = 80;
 const MAX_UNIQUE_ATTEMPTS: usize = 1000;
@@ -19,7 +19,12 @@ pub struct CaptureResult {
 }
 
 /// Capture plain text or markdown into `00_raw/inbox/YYYY-MM-DD-<slug>.md` and dispatch `NoteWritten`.
-pub async fn capture_text(vault: &Vault, title: &str, text: &str, tags: &[String]) -> laravel::Result<CaptureResult> {
+pub async fn capture_text(
+    ctx: &VaultContext,
+    title: &str,
+    text: &str,
+    tags: &[String],
+) -> laravel::Result<CaptureResult> {
     let clean_title = non_empty_trimmed(title).unwrap_or("Untitled Note");
     let now = laravel::now();
     let date_prefix = now.format("%Y-%m-%d");
@@ -35,7 +40,7 @@ pub async fn capture_text(vault: &Vault, title: &str, text: &str, tags: &[String
     fm.insert(Value::String("tags".into()), tags_to_yaml(&clean_tags));
 
     let body = format_body(text);
-    let path = write_unique_capture(vault, "00_raw/inbox", &base_stem, &fm, &body).await?;
+    let path = write_unique_capture(ctx, "00_raw/inbox", &base_stem, &fm, &body).await?;
 
     Ok(CaptureResult {
         path,
@@ -46,7 +51,7 @@ pub async fn capture_text(vault: &Vault, title: &str, text: &str, tags: &[String
 
 /// Capture a web clip into `00_raw/web/YYYY-MM-DD-<slug>.md` and dispatch `NoteWritten`.
 pub async fn capture_web_clip(
-    vault: &Vault,
+    ctx: &VaultContext,
     url: &str,
     title: Option<&str>,
     content: &str,
@@ -69,7 +74,7 @@ pub async fn capture_web_clip(
     fm.insert(Value::String("tags".into()), tags_to_yaml(&clean_tags));
 
     let body = format_body(content);
-    let path = write_unique_capture(vault, "00_raw/web", &base_stem, &fm, &body).await?;
+    let path = write_unique_capture(ctx, "00_raw/web", &base_stem, &fm, &body).await?;
 
     Ok(CaptureResult {
         path,
@@ -80,7 +85,7 @@ pub async fn capture_web_clip(
 
 /// Capture a Telegram message into `00_raw/inbox/YYYY-MM-DD-telegram-<id-or-ts>.md` and dispatch `NoteWritten`.
 pub async fn capture_telegram(
-    vault: &Vault,
+    ctx: &VaultContext,
     text: &str,
     sender: Option<&str>,
     message_id: Option<i64>,
@@ -103,19 +108,20 @@ pub async fn capture_telegram(
     }
 
     let body = format_body(text);
-    let path = write_unique_capture(vault, "00_raw/inbox", &base_stem, &fm, &body).await?;
+    let path = write_unique_capture(ctx, "00_raw/inbox", &base_stem, &fm, &body).await?;
 
     Ok(CaptureResult { path, title, tags })
 }
 
 async fn write_unique_capture(
-    vault: &Vault,
+    ctx: &VaultContext,
     dir: &str,
     base_stem: &str,
     frontmatter: &Mapping,
     body: &str,
 ) -> laravel::Result<String> {
     let content = serialize_frontmatter(frontmatter, body)?;
+    let vault = ctx.fs();
 
     for attempt in 0..MAX_UNIQUE_ATTEMPTS {
         let candidate = if attempt == 0 {
@@ -127,7 +133,12 @@ async fn write_unique_capture(
         match vault.write_atomic(&candidate, &content, false) {
             Ok(vp) => {
                 let path = vp.to_string();
-                NoteWritten { path: path.clone() }.dispatch().await?;
+                NoteWritten {
+                    vault_id: ctx.id(),
+                    path: path.clone(),
+                }
+                .dispatch()
+                .await?;
                 return Ok(path);
             }
             Err(VaultError::AlreadyExists(_)) => continue,

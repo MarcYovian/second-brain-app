@@ -13,7 +13,10 @@ use serde::Serialize;
 use serde_json::{Value, json};
 
 use crate::config::OAuthConfig;
-use crate::models::{ApiToken, OAuthAuthCode, OAuthClient, OAuthRefreshToken, User, is_valid_redirect_uri};
+use crate::http::middleware::is_valid_slug_param;
+use crate::models::{
+    ApiToken, ApiTokenVault, OAuthAuthCode, OAuthClient, OAuthRefreshToken, User, VaultRecord, is_valid_redirect_uri,
+};
 
 const ALLOWED_SCOPE: &str = "mcp";
 
@@ -63,21 +66,76 @@ pub struct RegisterClientInput {
     pub scope: Option<String>,
 }
 
-/// Validate `resource` (RFC 8707): if present, must match `{app_url}/api/mcp` or `{app_url}`.
-fn normalize_and_validate_resource(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+#[derive(Serialize)]
+struct OAuthVaultProp {
+    slug: String,
+    name: String,
+    kind: String,
+}
+
+struct ResolvedOAuthTarget {
+    canonical_resource: Option<String>,
+    vault: VaultRecord,
+}
+
+async fn resolve_default_vault_for_oauth(owner_user_id: Option<u64>) -> laravel::Result<Option<VaultRecord>> {
+    match owner_user_id {
+        Some(uid) => {
+            VaultRecord::query()
+                .filter(VaultRecord::user_id.eq(uid) & VaultRecord::archived_at.is_null())
+                .order_by(VaultRecord::is_default.desc())
+                .order_by(VaultRecord::id.asc())
+                .first()
+                .await
+        }
+        None => VaultRecord::default_active().await,
+    }
+}
+
+/// Validate `resource` (RFC 8707): accepts `{app_url}/api/v/{slug}/mcp` (active vault) or `{app_url}/api/mcp` / `{app_url}`.
+async fn normalize_and_validate_resource(
+    raw: Option<&str>,
+    owner_user_id: Option<u64>,
+) -> laravel::Result<Result<ResolvedOAuthTarget, &'static str>> {
+    let app_root = url::to("/").trim_end_matches('/').to_string();
+    let canonical_legacy_mcp = url::to("/api/mcp").trim_end_matches('/').to_string();
+
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
+        let Some(vault) = resolve_default_vault_for_oauth(owner_user_id).await? else {
+            return Ok(Err("No active vault is configured on this MCP server."));
+        };
+        return Ok(Ok(ResolvedOAuthTarget {
+            canonical_resource: None,
+            vault,
+        }));
     };
 
-    let canonical_mcp = url::to("/api/mcp").trim_end_matches('/').to_string();
-    let app_root = url::to("/").trim_end_matches('/').to_string();
     let candidate = trimmed.trim_end_matches('/');
 
-    if candidate == canonical_mcp || candidate == app_root {
-        Ok(Some(canonical_mcp))
-    } else {
-        Err("The requested resource indicator does not match this MCP server.")
+    if candidate == canonical_legacy_mcp || candidate == app_root {
+        let Some(vault) = resolve_default_vault_for_oauth(owner_user_id).await? else {
+            return Ok(Err("No active vault is configured on this MCP server."));
+        };
+        return Ok(Ok(ResolvedOAuthTarget {
+            canonical_resource: Some(canonical_legacy_mcp),
+            vault,
+        }));
     }
+
+    let vault_prefix = format!("{app_root}/api/v/");
+    if let Some(rest) = candidate.strip_prefix(&vault_prefix)
+        && let Some(slug) = rest.strip_suffix("/mcp")
+        && is_valid_slug_param(slug)
+        && let Some(vault) = VaultRecord::find_by_slug(slug).await?
+        && owner_user_id.is_none_or(|uid| vault.user_id == uid)
+    {
+        return Ok(Ok(ResolvedOAuthTarget {
+            canonical_resource: Some(format!("{app_root}/api/v/{slug}/mcp")),
+            vault,
+        }));
+    }
+
+    Ok(Err("The requested resource indicator does not match this MCP server."))
 }
 
 /// Validate OAuth scope: empty defaults to `"mcp"`, or every whitespace-delimited token must equal `"mcp"`.
@@ -245,7 +303,10 @@ fn redirect_response(request: &Request, target_url: &str) -> laravel::Result<Res
 }
 
 /// `GET /oauth/authorize`: Validate OAuth 2.1 request and render the consent page.
-pub async fn authorize_show(Query(query): Query<AuthorizeQuery>) -> laravel::Result<Response> {
+pub async fn authorize_show(
+    Authenticated(user): Authenticated<User>,
+    Query(query): Query<AuthorizeQuery>,
+) -> laravel::Result<Response> {
     // Never redirect on invalid client_id or unregistered redirect_uri (prevents open redirect).
     let (client, redirect_uri) =
         match validate_authorize_client_and_redirect(query.client_id.as_deref(), query.redirect_uri.as_deref()).await {
@@ -283,12 +344,17 @@ pub async fn authorize_show(Query(query): Query<AuthorizeQuery>) -> laravel::Res
         Err(msg) => return redirect_with_error("invalid_scope", msg),
     };
 
-    let resource = match normalize_and_validate_resource(query.resource.as_deref()) {
-        Ok(r) => r,
+    let target = match normalize_and_validate_resource(query.resource.as_deref(), Some(user.id)).await? {
+        Ok(t) => t,
         Err(msg) => return redirect_with_error("invalid_target", msg),
     };
 
-    let mcp_endpoint = url::to("/api/mcp");
+    let mcp_endpoint = target.canonical_resource.clone().unwrap_or_else(|| url::to("/api/mcp"));
+    let vault_prop = OAuthVaultProp {
+        slug: target.vault.slug,
+        name: target.vault.name,
+        kind: target.vault.kind,
+    };
 
     Ok(inertia::render(
         "OAuth/Authorize",
@@ -300,8 +366,9 @@ pub async fn authorize_show(Query(query): Query<AuthorizeQuery>) -> laravel::Res
             state => state.map(ToOwned::to_owned),
             code_challenge => challenge.to_string(),
             code_challenge_method => method.to_string(),
-            resource => resource.unwrap_or_else(|| mcp_endpoint.clone()),
+            resource => target.canonical_resource.unwrap_or_else(|| mcp_endpoint.clone()),
             mcp_endpoint => mcp_endpoint,
+            vault => vault_prop,
         },
     )
     .into_response())
@@ -353,21 +420,23 @@ pub async fn authorize_store(
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_scope", msg)),
     };
 
-    let resource = match normalize_and_validate_resource(input.resource.as_deref()) {
-        Ok(r) => r,
+    let target = match normalize_and_validate_resource(input.resource.as_deref(), Some(user.id)).await? {
+        Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
 
     let (plain_code, code_hash) = OAuthAuthCode::generate_code();
     let expires_at = laravel::now() + oauth_config.auth_code_ttl_secs.seconds();
+    let vault_id = target.vault.id;
 
     create!(OAuthAuthCode {
+        vault_id,
         oauth_client_id: client.id,
         user_id: user.id,
         code_hash: &code_hash,
         redirect_uri: &redirect_uri,
         scope: &scope,
-        resource: resource.as_deref(),
+        resource: target.canonical_resource.as_deref(),
         code_challenge: input.code_challenge.trim(),
         code_challenge_method: "S256",
         expires_at: expires_at.timestamp(),
@@ -448,6 +517,7 @@ async fn authenticate_token_client(request: &Request, input: &TokenRequestInput)
 async fn mint_oauth_token_pair(
     client: &OAuthClient,
     user_id: u64,
+    vault_id: i64,
     scope: &str,
     resource: Option<&str>,
     oauth_config: &OAuthConfig,
@@ -467,8 +537,12 @@ async fn mint_oauth_token_pair(
     })
     .await?;
 
+    // Bind the minted token exclusively to the single authorized vault.
+    ApiTokenVault::grant(api_token.id, vault_id, None).await?;
+
     let (plain_refresh, refresh_hash) = OAuthRefreshToken::generate_token();
     create!(OAuthRefreshToken {
+        vault_id,
         oauth_client_id: client.id,
         user_id: user_id,
         api_token_id: api_token.id,
@@ -546,10 +620,11 @@ async fn handle_authorization_code_grant(
         ));
     };
 
-    let requested_resource = match normalize_and_validate_resource(input.resource.as_deref()) {
-        Ok(r) => r,
+    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None).await? {
+        Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
+    let requested_resource = requested_target.canonical_resource;
 
     let code_hash = ApiToken::hash_token(raw_code);
     let Some(auth_code) = OAuthAuthCode::first_where(OAuthAuthCode::code_hash.eq(code_hash)).await? else {
@@ -582,6 +657,29 @@ async fn handle_authorization_code_grant(
         ));
     }
 
+    if requested_resource.is_some() && requested_target.vault.id != auth_code.vault_id {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "Resource parameter does not match the authorized vault.",
+        ));
+    }
+
+    let Some(bound_vault) = VaultRecord::find(auth_code.vault_id).await? else {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Authorized vault is no longer available.",
+        ));
+    };
+    if bound_vault.archived_at.is_some() {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Authorized vault is archived.",
+        ));
+    }
+
     if !auth_code.verify_pkce_s256(code_verifier) {
         return Ok(oauth_error_json(
             StatusCode::BAD_REQUEST,
@@ -605,6 +703,7 @@ async fn handle_authorization_code_grant(
         let (access, refresh) = mint_oauth_token_pair(
             client,
             auth_code.user_id,
+            auth_code.vault_id,
             &auth_code.scope,
             effective_resource.as_deref(),
             oauth_config,
@@ -644,10 +743,11 @@ async fn handle_refresh_token_grant(
         ));
     };
 
-    let requested_resource = match normalize_and_validate_resource(input.resource.as_deref()) {
-        Ok(r) => r,
+    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None).await? {
+        Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
+    let requested_resource = requested_target.canonical_resource;
 
     let token_hash = ApiToken::hash_token(raw_refresh);
     let Some(rt) = OAuthRefreshToken::first_where(OAuthRefreshToken::token_hash.eq(token_hash)).await? else {
@@ -676,6 +776,29 @@ async fn handle_refresh_token_grant(
         ));
     }
 
+    if requested_resource.is_some() && requested_target.vault.id != rt.vault_id {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "Refresh token cannot change the authorized vault.",
+        ));
+    }
+
+    let Some(bound_vault) = VaultRecord::find(rt.vault_id).await? else {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Authorized vault is no longer available.",
+        ));
+    };
+    if bound_vault.archived_at.is_some() {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_grant",
+            "Authorized vault is archived.",
+        ));
+    }
+
     let now_ts = laravel::now().timestamp();
     let effective_resource = rt.resource.clone().or(requested_resource);
     let rotated = db::transaction(async |_| {
@@ -696,6 +819,7 @@ async fn handle_refresh_token_grant(
         let (access, refresh) = mint_oauth_token_pair(
             client,
             rt.user_id,
+            rt.vault_id,
             &rt.scope,
             effective_resource.as_deref(),
             oauth_config,

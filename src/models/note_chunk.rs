@@ -8,6 +8,8 @@ use crate::models::Note;
 pub struct NoteChunk {
     pub id: i64,
     #[search(filterable)]
+    pub vault_id: i64,
+    #[search(filterable)]
     pub note_id: i64,
     pub position: i32,
     #[search(weight = 3)]

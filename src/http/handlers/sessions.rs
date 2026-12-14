@@ -28,7 +28,7 @@ pub async fn store(auth: Auth<User>, form: Valid<LoginInput>) -> laravel::Result
         .remember(form.remember)
         .await?;
 
-    Ok(Redirect::intended(dashboard::show, ()))
+    Ok(Redirect::intended(dashboard::redirect_home, ()))
 }
 
 pub async fn destroy(auth: Auth<User>, inertia: Inertia) -> laravel::Result<Redirect> {

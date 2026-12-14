@@ -1,4 +1,5 @@
 pub mod chunker;
+pub mod context;
 pub mod files;
 pub mod frontmatter;
 pub mod git;
@@ -8,10 +9,13 @@ pub mod markdown;
 pub mod patch;
 pub mod path;
 pub mod periodic;
+pub mod provision;
+pub mod scope;
 pub mod search;
 pub mod tasks;
 
 pub use chunker::{DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown};
+pub use context::VaultContext;
 pub use files::{VaultEntry, content_hash};
 pub use frontmatter::{
     ParsedNote, extract_tags, extract_title, frontmatter_to_json, parse_frontmatter, serialize_frontmatter,
@@ -23,6 +27,10 @@ pub use markdown::{HeadingSection, extract_sections, find_block_ref_line};
 pub use patch::{PatchMode, patch_markdown};
 pub use path::{Vault, VaultError, VaultPath};
 pub use periodic::{PeriodType, RecentChange, periodic_note_path, recent_changes};
+pub use provision::{
+    ALLOWED_KINDS, ProvisionVaultRequest, RESERVED_SLUGS, TEMPLATE_VERSION, derive_slug, provision_vault,
+    render_template, validate_kind, validate_slug,
+};
 pub use search::{
     ComplexFilter, DEFAULT_MIN_SIMILARITY, SearchHit, SearchMode, complex_search, hybrid_search, search_by_tag,
     simple_search,

@@ -1,6 +1,17 @@
 export type TaskStatus = 'todo' | 'in_progress' | 'done';
 export type TaskPriority = 'high' | 'medium' | 'low';
 export type SearchMode = 'hybrid' | 'text' | 'semantic';
+export type VaultKind = 'personal' | 'work' | 'freelance';
+
+export interface VaultSummary {
+    id: number;
+    slug: string;
+    name: string;
+    kind: string;
+    is_default: boolean;
+    notify_telegram: boolean;
+    archived_at?: string | null;
+}
 
 export interface AuthUser {
     id: number;
@@ -14,6 +25,8 @@ export interface SharedProps {
         user: AuthUser | null;
     };
     status: string | null;
+    vaults: VaultSummary[];
+    currentVault: VaultSummary | null;
     [key: string]: unknown;
 }
 
@@ -243,6 +256,12 @@ export interface OAuthClientItem {
     created_at: string;
 }
 
+export interface OAuthVaultInfo {
+    slug: string;
+    name: string;
+    kind?: string;
+}
+
 export interface OAuthAuthorizeProps {
     client_name: string;
     client_id: string;
@@ -253,6 +272,7 @@ export interface OAuthAuthorizeProps {
     code_challenge_method: string;
     resource: string;
     mcp_endpoint: string;
+    vault?: OAuthVaultInfo | null;
 }
 
 export interface IntegrationsIndexProps {
@@ -260,6 +280,7 @@ export interface IntegrationsIndexProps {
     mcp_endpoint: string;
     capture_endpoint: string;
     web_clip_endpoint: string;
+    daily_harvest_endpoint?: string;
     telegram_webhook_endpoint: string;
     oauth_metadata_url: string;
     oauth_allow_dcr: boolean;
@@ -267,10 +288,18 @@ export interface IntegrationsIndexProps {
     tools: McpToolSummary[];
 }
 
+export interface ApiTokenVaultItem {
+    id: number;
+    slug: string;
+    name: string;
+    kind?: string;
+}
+
 export interface ApiTokenItem {
     id: number;
     name: string;
     abilities: string[];
+    vaults?: ApiTokenVaultItem[];
     last_used_at: string | null;
     expires_at: string | null;
     created_at: string;
@@ -279,6 +308,16 @@ export interface ApiTokenItem {
 export interface ApiTokensIndexProps {
     tokens: ApiTokenItem[];
     available_abilities: string[];
+    vaults?: VaultSummary[];
+}
+
+export interface VaultsIndexProps {
+    vaults?: VaultSummary[];
+    archived_vaults?: VaultSummary[];
+}
+
+export interface VaultsCreateProps {
+    app_url?: string;
 }
 
 export type AutomationTrigger = 'schedule' | 'manual';

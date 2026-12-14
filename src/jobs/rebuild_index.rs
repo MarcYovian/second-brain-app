@@ -1,10 +1,13 @@
 use laravel::queue::{Queueable, job};
 
-use crate::config::VaultConfig;
-use crate::vault::{Vault, index_full_vault};
+use crate::vault::index_full_vault;
 
-#[derive(Queueable)]
+use super::{default_vault_id, resolve_job_vault_context};
+
+#[derive(Queueable, serde::Deserialize)]
 pub struct RebuildIndex {
+    #[serde(default = "default_vault_id")]
+    pub vault_id: i64,
     #[serde(default)]
     pub force: bool,
 }
@@ -12,9 +15,8 @@ pub struct RebuildIndex {
 #[job(tries = 3)]
 impl RebuildIndex {
     async fn handle(self) -> laravel::Result<()> {
-        let vault_path = laravel::config().section::<VaultConfig>().path.clone();
-        let vault = Vault::new(&vault_path)?;
-        index_full_vault(&vault, self.force).await?;
+        let ctx = resolve_job_vault_context(self.vault_id).await?;
+        index_full_vault(&ctx, self.force).await?;
         Ok(())
     }
 }

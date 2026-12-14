@@ -2,6 +2,7 @@ import { Link } from '@inertiajs/react';
 import { ChevronDown, ChevronRight, FileText, Folder, FolderOpen, Search } from 'lucide-react';
 import { useMemo, useState } from 'react';
 
+import { useCurrentVault, vaultPath } from '../lib/vaultRoutes';
 import type { NoteTreeItem } from '../types';
 
 interface NoteTreeProps {
@@ -83,6 +84,7 @@ function collectAncestorFolders(path: string): string[] {
 }
 
 export default function NoteTree({ notes, activeNoteId, activeFolder }: NoteTreeProps) {
+    const currentVault = useCurrentVault();
     const [filter, setFilter] = useState('');
 
     const defaultOpenFolders = useMemo(() => {
@@ -182,7 +184,7 @@ export default function NoteTree({ notes, activeNoteId, activeFolder }: NoteTree
                     return (
                         <Link
                             key={note.id}
-                            href={`/notes/${note.id}`}
+                            href={vaultPath(`/notes/${note.id}`, currentVault)}
                             style={{ paddingLeft: `${depth * 12 + 22}px` }}
                             className={`flex items-center gap-1.5 rounded-md py-1 pr-2 text-xs transition ${
                                 active

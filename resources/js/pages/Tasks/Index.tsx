@@ -5,9 +5,11 @@ import type { FormEvent } from 'react';
 
 import KanbanBoard from '../../components/KanbanBoard';
 import AppLayout from '../../layouts/AppLayout';
+import { useCurrentVault, vaultPath } from '../../lib/vaultRoutes';
 import type { TaskPriority, TasksIndexProps } from '../../types';
 
 export default function TasksIndex({ tasks, filters, folders }: TasksIndexProps) {
+    const currentVault = useCurrentVault();
     const [q, setQ] = useState(filters.q ?? '');
     const [priority, setPriority] = useState<string>(filters.priority ?? '');
     const [folder, setFolder] = useState(filters.folder ?? '');
@@ -26,7 +28,7 @@ export default function TasksIndex({ tasks, filters, folders }: TasksIndexProps)
         if (nextFolder) {
             params.folder = nextFolder;
         }
-        router.get('/tasks', params, { preserveState: true, replace: true });
+        router.get(vaultPath('/tasks', currentVault), params, { preserveState: true, replace: true });
     }
 
     function handleSubmit(event: FormEvent<HTMLFormElement>) {
@@ -38,7 +40,7 @@ export default function TasksIndex({ tasks, filters, folders }: TasksIndexProps)
         setQ('');
         setPriority('');
         setFolder('');
-        router.get('/tasks', {}, { preserveState: true, replace: true });
+        router.get(vaultPath('/tasks', currentVault), {}, { preserveState: true, replace: true });
     }
 
     const hasFilters = Boolean(filters.q || filters.priority || filters.folder);

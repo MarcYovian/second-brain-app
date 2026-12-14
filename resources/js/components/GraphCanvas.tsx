@@ -2,6 +2,7 @@ import { router } from '@inertiajs/react';
 import { RotateCcw } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 
+import { useCurrentVault, vaultPath } from '../lib/vaultRoutes';
 import type { GraphEdge, GraphNode } from '../types';
 
 interface GraphCanvasProps {
@@ -29,6 +30,7 @@ function folderColor(folder: string, folderIndexMap: Map<string, number>): strin
 }
 
 export default function GraphCanvas({ nodes, edges, searchQuery, selectedFolder }: GraphCanvasProps) {
+    const currentVault = useCurrentVault();
     const containerRef = useRef<HTMLDivElement>(null);
     const canvasRef = useRef<HTMLCanvasElement>(null);
     const [hoveredNode, setHoveredNode] = useState<SimNode | null>(null);
@@ -213,7 +215,7 @@ export default function GraphCanvas({ nodes, edges, searchQuery, selectedFolder 
 
         function onPointerUp(event: PointerEvent) {
             if (draggedNode && movedDist < 6) {
-                router.visit(`/notes/${draggedNode.id}`);
+                router.visit(vaultPath(`/notes/${draggedNode.id}`, currentVault));
             }
             draggedNode = null;
             isPanning = false;
@@ -376,7 +378,7 @@ export default function GraphCanvas({ nodes, edges, searchQuery, selectedFolder 
             canvas.removeEventListener('pointerup', onPointerUp);
             canvas.removeEventListener('wheel', onWheel);
         };
-    }, [visibleNodes, visibleEdges, folderColorMap, searchLower, resetNonce]);
+    }, [visibleNodes, visibleEdges, folderColorMap, searchLower, resetNonce, currentVault]);
 
     const legendEntries = useMemo(() => Array.from(folderColorMap.entries()), [folderColorMap]);
 

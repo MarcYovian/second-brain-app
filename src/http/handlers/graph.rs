@@ -1,10 +1,12 @@
 use std::collections::{BTreeSet, HashMap};
 
+use laravel::axum::Extension;
 use laravel::inertia::{self, Page, props};
 use serde::Serialize;
 
 use crate::http::handlers::tags_from_json;
 use crate::models::{Note, NoteLink};
+use crate::vault::{VaultContext, scope};
 
 #[derive(Serialize)]
 struct GraphNode {
@@ -24,9 +26,13 @@ struct GraphEdge {
     target_path: String,
 }
 
-pub async fn show() -> laravel::Result<Page> {
-    let notes = Note::query().order_by(Note::id.asc()).get().await?;
-    let links = NoteLink::query().order_by(NoteLink::id.asc()).get().await?;
+pub async fn show(Extension(ctx): Extension<VaultContext>) -> laravel::Result<Page> {
+    show_for_vault(&ctx).await
+}
+
+pub(crate) async fn show_for_vault(ctx: &VaultContext) -> laravel::Result<Page> {
+    let notes = scope::notes(ctx).order_by(Note::id.asc()).get().await?;
+    let links = scope::links(ctx).order_by(NoteLink::id.asc()).get().await?;
 
     let mut edges = Vec::new();
     let mut broken_links_count = 0usize;

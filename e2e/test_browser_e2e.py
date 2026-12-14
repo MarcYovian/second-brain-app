@@ -35,7 +35,7 @@ LOCKED_MCP_TOOLS = (
 
 def _pick_seeded_wikilink_target(page: Page, base_url: str) -> str:
     page.goto(f"{base_url}/notes", wait_until="domcontentloaded")
-    note_cards = page.locator("main div.grid a[href^='/notes/']")
+    note_cards = page.locator("main div.grid a[href*='/notes/']")
     expect(note_cards.first).to_be_visible()
 
     count = note_cards.count()
@@ -57,7 +57,7 @@ def _pick_seeded_wikilink_target(page: Page, base_url: str) -> str:
 def _pick_seeded_search_query(page: Page) -> str:
     recent_links = page.locator("section").filter(
         has=page.get_by_role("heading", name="Recent Notes", exact=True)
-    ).locator("a[href^='/notes/']")
+    ).locator("a[href*='/notes/']")
     count = recent_links.count()
     titles: list[str] = []
     for idx in range(count):
@@ -103,8 +103,8 @@ def test_guest_redirect_wrong_login_and_authenticated_dashboard(
     page.get_by_label("Password").fill(password)
     page.get_by_role("button", name="Sign in").click()
 
-    expect(page).to_have_url(re.compile(rf"^{re.escape(base_url)}/?$"))
-    expect(page.get_by_role("heading", name="Vault Overview")).to_be_visible()
+    expect(page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/dashboard/?$"))
+    expect(page.get_by_role("heading", name=re.compile(r"^(Personal|Vault Overview)$"))).to_be_visible()
     for label in ("Total Notes", "Wiki Links", "Tasks", "Inbox Captures", "Folders", "API Tokens"):
         expect(page.locator("main").get_by_text(label, exact=True).first).to_be_visible()
     expect(page.get_by_text(re.compile(r"\d+\s+indexed semantic chunks"))).to_be_visible()
@@ -117,7 +117,7 @@ def test_guest_redirect_wrong_login_and_authenticated_dashboard(
     )
 
     page.reload(wait_until="domcontentloaded")
-    expect(page.get_by_role("heading", name="Vault Overview")).to_be_visible()
+    expect(page.get_by_role("heading", name=re.compile(r"^(Personal|Vault Overview)$"))).to_be_visible()
     assert bool(page.evaluate("() => document.documentElement.classList.contains('dark')")) is expected_dark
 
 
@@ -148,7 +148,7 @@ def test_notes_crud_wikilinks_and_xss_sanitization(
     auth_page.locator("textarea").fill(markdown_body)
     auth_page.get_by_role("button", name="Create Note").click()
 
-    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/notes/\d+$"))
+    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/notes/\d+$"))
     created_url = auth_page.url
     markdown_container = auth_page.locator(".sb-markdown")
     expect(markdown_container).to_be_visible()
@@ -163,7 +163,7 @@ def test_notes_crud_wikilinks_and_xss_sanitization(
     target_id = wikilink.get_attribute("data-inertia-note-id")
     assert target_id is not None and target_id.isdigit()
     wikilink.click()
-    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/notes/{target_id}$"))
+    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/notes/{target_id}$"))
 
     auth_page.goto(created_url, wait_until="domcontentloaded")
     auth_page.get_by_role("link", name="Edit").click()
@@ -181,7 +181,7 @@ def test_notes_crud_wikilinks_and_xss_sanitization(
 
     auth_page.get_by_role("button", name="Delete").click()
     auth_page.get_by_role("button", name="Confirm Delete").click()
-    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/notes$"))
+    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/notes$"))
 
     auth_page.reload(wait_until="domcontentloaded")
     expect(auth_page.get_by_text(note_path)).to_have_count(0)
@@ -213,7 +213,7 @@ def test_command_palette_hybrid_text_semantic_search(auth_page: Page, base_url: 
     expect(first_result).to_be_visible()
 
     search_input.press("Enter")
-    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/notes/\d+$"))
+    expect(auth_page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/notes/\d+$"))
 
 
 def test_knowledge_graph_canvas_renders(auth_page: Page, base_url: str) -> None:
@@ -278,6 +278,10 @@ def test_api_tokens_one_time_flash_and_revoke(auth_page: Page, base_url: str) ->
     capture_cb = auth_page.get_by_label("capture")
     if not capture_cb.is_checked():
         capture_cb.check()
+
+    vault_cb = auth_page.locator("label", has_text="(personal)").locator("input[type='checkbox']")
+    if not vault_cb.is_checked():
+        vault_cb.check()
 
     auth_page.get_by_role("button", name="Generate Token").click()
 

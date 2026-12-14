@@ -1,8 +1,8 @@
-use laravel::model::{BelongsTo, model};
+use laravel::model::{BelongsTo, HasMany, model};
 use laravel::time::Timestamp;
 use sha2::{Digest, Sha256};
 
-use crate::models::User;
+use crate::models::{ApiTokenVault, User, VaultRecord};
 
 #[model(table = "api_tokens")]
 pub struct ApiToken {
@@ -19,6 +19,8 @@ pub struct ApiToken {
 
     #[belongs_to]
     pub user: BelongsTo<User>,
+    #[has_many]
+    pub vault_grants: HasMany<ApiTokenVault>,
 }
 
 impl ApiToken {
@@ -53,5 +55,21 @@ impl ApiToken {
     pub fn is_expired(&self) -> bool {
         self.expires_at
             .is_some_and(|expires_at| expires_at <= laravel::now().timestamp())
+    }
+
+    /// Load all active (non-archived) vaults granted to this token.
+    pub async fn vaults(&self) -> laravel::Result<Vec<VaultRecord>> {
+        let grants = ApiTokenVault::query()
+            .with(ApiTokenVault::vault)
+            .filter(ApiTokenVault::api_token_id.eq(self.id))
+            .order_by(ApiTokenVault::vault_id.asc())
+            .get()
+            .await?;
+
+        Ok(grants
+            .into_iter()
+            .filter(|g| g.vault.archived_at.is_none())
+            .map(|g| (*g.vault).clone())
+            .collect())
     }
 }

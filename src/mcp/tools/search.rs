@@ -6,7 +6,7 @@ use crate::mcp::protocol::{
 };
 use crate::vault::{ComplexFilter, complex_search, hybrid_search, search_by_tag, simple_search};
 
-use super::{ToolEntry, boxed};
+use super::{ToolContext, ToolEntry, boxed};
 
 pub fn tools() -> Vec<ToolEntry> {
     vec![
@@ -23,7 +23,7 @@ pub fn tools() -> Vec<ToolEntry> {
                     "required": ["query"]
                 })
             },
-            call: |_ctx, args| boxed(tool_simple_search(args)),
+            call: |ctx, args| boxed(tool_simple_search(ctx, args)),
         },
         ToolEntry {
             name: "complex_search",
@@ -41,7 +41,7 @@ pub fn tools() -> Vec<ToolEntry> {
                     "required": ["filter_logic"]
                 })
             },
-            call: |_ctx, args| boxed(tool_complex_search(args)),
+            call: |ctx, args| boxed(tool_complex_search(ctx, args)),
         },
         ToolEntry {
             name: "search_by_tag",
@@ -56,7 +56,7 @@ pub fn tools() -> Vec<ToolEntry> {
                     "required": ["tag"]
                 })
             },
-            call: |_ctx, args| boxed(tool_search_by_tag(args)),
+            call: |ctx, args| boxed(tool_search_by_tag(ctx, args)),
         },
         ToolEntry {
             name: "hybrid_search",
@@ -72,23 +72,23 @@ pub fn tools() -> Vec<ToolEntry> {
                     "required": ["query"]
                 })
             },
-            call: |_ctx, args| boxed(tool_hybrid_search(args)),
+            call: |ctx, args| boxed(tool_hybrid_search(ctx, args)),
         },
     ]
 }
 
-async fn tool_simple_search(args: Value) -> Result<CallToolResult, RpcError> {
+async fn tool_simple_search(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let map = ensure_object_args(args)?;
     let query = require_str(&map, "query")?;
     let max_results = optional_usize(&map, "max_results", 20)?;
 
-    match simple_search(&query, max_results).await {
+    match simple_search(&ctx.vault, &query, max_results).await {
         Ok(hits) => Ok(CallToolResult::from_serializable(&hits)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
 }
 
-async fn tool_complex_search(args: Value) -> Result<CallToolResult, RpcError> {
+async fn tool_complex_search(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let map = ensure_object_args(args)?;
     let filter_val = require_object(&map, "filter_logic")?;
     let max_results = optional_usize(&map, "max_results", 50)?;
@@ -98,24 +98,24 @@ async fn tool_complex_search(args: Value) -> Result<CallToolResult, RpcError> {
         Err(err) => return Ok(CallToolResult::error(format!("invalid filter_logic: {err}"))),
     };
 
-    match complex_search(&filter, max_results).await {
+    match complex_search(&ctx.vault, &filter, max_results).await {
         Ok(notes) => Ok(CallToolResult::from_serializable(&notes)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
 }
 
-async fn tool_search_by_tag(args: Value) -> Result<CallToolResult, RpcError> {
+async fn tool_search_by_tag(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let map = ensure_object_args(args)?;
     let tag = require_str(&map, "tag")?;
     let include_nested = optional_bool(&map, "include_nested", true)?;
 
-    match search_by_tag(&tag, include_nested).await {
+    match search_by_tag(&ctx.vault, &tag, include_nested).await {
         Ok(notes) => Ok(CallToolResult::from_serializable(&notes)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
 }
 
-async fn tool_hybrid_search(args: Value) -> Result<CallToolResult, RpcError> {
+async fn tool_hybrid_search(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let map = ensure_object_args(args)?;
     let query = require_str(&map, "query")?;
     let limit = optional_usize(&map, "limit", 10)?;
@@ -124,7 +124,7 @@ async fn tool_hybrid_search(args: Value) -> Result<CallToolResult, RpcError> {
         return Err(RpcError::invalid_params("parameter 'alpha' must be a finite number"));
     }
 
-    match hybrid_search(&query, limit, alpha, None).await {
+    match hybrid_search(&ctx.vault, &query, limit, alpha, None).await {
         Ok(hits) => Ok(CallToolResult::from_serializable(&hits)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
