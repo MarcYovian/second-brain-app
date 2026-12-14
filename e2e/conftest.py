@@ -53,7 +53,7 @@ def login_via_ui(page: Page, base_url: str, email: str, password: str) -> None:
     page.get_by_label("Email").fill(email)
     page.get_by_label("Password").fill(password)
     page.get_by_role("button", name="Sign in").click()
-    expect(page).to_have_url(re.compile(rf"^{re.escape(base_url)}/?$"))
+    expect(page).to_have_url(re.compile(rf"^{re.escape(base_url)}/v/[^/]+/dashboard/?$"))
     expect(page.get_by_role("heading", name="Vault Overview")).to_be_visible()
 
 
