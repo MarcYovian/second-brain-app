@@ -19,7 +19,7 @@ AI client (Claude, Gemini, dll) terhubung ke Second Brain lewat protokol MCP ove
    - `POST /api/mcp`: membalas notifikasi (tanpa `id`, mis. `notifications/initialized`) dengan `202 Accepted` dan body kosong, serta membalas request JSON-RPC dengan `200 OK` JSON (`content` + `structuredContent`). Method tidak dikenal membalas error JSON-RPC `-32601`.
    - `GET /api/mcp`: membalas `405 Method Not Allowed` (server tidak membuka stream SSE).
    - Negosiasi `protocolVersion` mendukung `"2025-06-18"`, `"2025-03-26"`, dan `"2024-11-05"`.
-3. **Autentikasi:** Dilindungi `Authenticate::via::<ApiTokens>()` (`RequestGuard`) yang mencocokkan hash SHA-256 (`sha2 0.11`, `hex 0.4`) dari header `Authorization: Bearer`. Token query string tidak didukung.
+3. **Autentikasi:** Dilindungi `Authenticate::via::<ApiTokens>()` (`RequestGuard`) yang mencocokkan hash SHA-256 (`sha2 0.11`, `hex 0.4`) dari header `Authorization: Bearer`. Token query string tidak didukung. (Diperluas oleh [ADR-005](ADR-005-mcp-oauth.md) untuk mendukung penerbitan token Bearer via OAuth 2.1 + PKCE bagi web connector seperti Gemini Web.)
 
 ## Bukti
 
