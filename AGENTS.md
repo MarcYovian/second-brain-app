@@ -54,5 +54,8 @@ Load the relevant skill under `.agents/skills/` when working on these areas:
 - Quality gate (must pass before committing): `docker compose -f docker-compose.dev.yml run --rm app sh -c 'npm ci && cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test && npm run types:check && npm run check && npm run build'`.
 - Framework documentation for the exact installed version (`laravel-rust 0.3.0`) lives in `docs/laravel-rust-0.3.0/`.
 - Architecture and migration spec lives in `docs/blueprint.md`.
+- Operations runbook lives in `docs/runbook.md`, and Architecture Decision Records live in `docs/adr/`.
+- Branch/PR policy: push feature/fix branches to `development` first via PR (6 CI checks), then promote `development` to `main` via PR (triggers GHCR build and homelab deploy).
+- Hardware constraint: homelab CPU lacks AVX2; keep `fastembed` with `ort-load-dynamic` in `Cargo.toml` and Microsoft ONNX Runtime `v1.32.0` (`ORT_DYLIB_PATH`) in `Dockerfile`.
 - Never use em-dash or en-dash characters in code, comments, or documentation.
 - Never commit `.env` or print secrets in logs or command output.
