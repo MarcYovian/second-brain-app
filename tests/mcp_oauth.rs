@@ -145,6 +145,14 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
         json!(["authorization_code", "refresh_token"])
     );
 
+    // Behind TLS-terminating proxy (e.g. Cloudflare Tunnel -> HTTP container), X-Forwarded-Proto preserves https://.
+    let proxied = app
+        .get("http://brain.example.com/.well-known/oauth-protected-resource/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .await;
+    proxied.assert_ok();
+    assert_eq!(proxied.json()["resource"], "https://brain.example.com/api/mcp");
+
     Ok(())
 }
 
