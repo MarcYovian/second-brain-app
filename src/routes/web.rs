@@ -10,10 +10,6 @@ use crate::http::middleware::ResolveVault;
 
 pub fn routes(route: &mut Router) {
     route.get(
-        "/.well-known/oauth-protected-resource",
-        oauth_metadata::protected_resource,
-    );
-    route.get(
         "/.well-known/oauth-protected-resource/api/mcp",
         oauth_metadata::protected_resource_mcp,
     );

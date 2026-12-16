@@ -18,11 +18,6 @@ fn protected_resource_document_for(resource_path: &str) -> Value {
     })
 }
 
-/// Serve RFC 9728 OAuth 2.0 Protected Resource Metadata at `/.well-known/oauth-protected-resource`.
-pub async fn protected_resource() -> Json<Value> {
-    Json(protected_resource_document_for("/api/mcp"))
-}
-
 /// Serve RFC 9728 path-specific metadata at `/.well-known/oauth-protected-resource/api/mcp`.
 pub async fn protected_resource_mcp() -> Json<Value> {
     Json(protected_resource_document_for("/api/mcp"))

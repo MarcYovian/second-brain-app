@@ -122,19 +122,19 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
         .assert_header_contains("www-authenticate", "error=\"insufficient_scope\"")
         .assert_header_contains("www-authenticate", "scope=\"mcp\"");
 
-    // Protected resource metadata (both root and /api/mcp suffix).
-    for path in [
-        "/.well-known/oauth-protected-resource",
-        "/.well-known/oauth-protected-resource/api/mcp",
-    ] {
-        let meta = app.get(path).await;
-        meta.assert_ok();
-        let body: Value = meta.json();
-        assert_eq!(body["resource"], "https://brain.example.com/api/mcp");
-        assert_eq!(body["authorization_servers"], json!(["https://brain.example.com"]));
-        assert_eq!(body["bearer_methods_supported"], json!(["header"]));
-        assert_eq!(body["scopes_supported"], json!(["mcp"]));
-    }
+    // Root protected resource metadata returns 404 so multi-vault clients follow WWW-Authenticate path-specific URLs.
+    app.get("/.well-known/oauth-protected-resource")
+        .await
+        .assert_not_found();
+
+    // Path-specific protected resource metadata for /api/mcp.
+    let meta = app.get("/.well-known/oauth-protected-resource/api/mcp").await;
+    meta.assert_ok();
+    let body: Value = meta.json();
+    assert_eq!(body["resource"], "https://brain.example.com/api/mcp");
+    assert_eq!(body["authorization_servers"], json!(["https://brain.example.com"]));
+    assert_eq!(body["bearer_methods_supported"], json!(["header"]));
+    assert_eq!(body["scopes_supported"], json!(["mcp"]));
 
     // Authorization server metadata (DCR disabled by default => registration_endpoint omitted).
     let auth_meta = app.get("/.well-known/oauth-authorization-server").await;
