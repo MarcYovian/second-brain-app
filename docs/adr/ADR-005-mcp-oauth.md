@@ -21,7 +21,7 @@ Di lingkungan homelab single-user, menambah Identity Provider eksternal (misalny
    - Halaman consent Inertia (`GET/POST /oauth/authorize`) memakai session autentikasi web yang sudah ada (`/login` + `Redirect::intended`). Saat request berasal dari visit Inertia (`X-Inertia`), server membalas `inertia::location(...)` (`409 Conflict` + `X-Inertia-Location`) agar redirect keluar ke URI eksternal Google/Claude bebas error CORS.
 2. **Kepatuhan Standar MCP (RFC 9728, RFC 8414, RFC 8707, PKCE S256):**
    - Middleware `McpWwwAuthenticate` menyisipkan header `WWW-Authenticate` berparameter `resource_metadata` pada respons `401` dan `403` dari `/api/mcp`.
-   - Metadata publik dilayani di `/.well-known/oauth-protected-resource`, `/.well-known/oauth-protected-resource/api/mcp`, dan `/.well-known/oauth-authorization-server`.
+   - Metadata publik dilayani secara path-specific di `/.well-known/oauth-protected-resource/api/mcp`, `/.well-known/oauth-protected-resource/api/v/{slug}/mcp`, dan `/.well-known/oauth-authorization-server` (root `/.well-known/oauth-protected-resource` mengembalikan `404` agar klien mengikuti header `WWW-Authenticate`).
    - `POST /oauth/token` mendukung `authorization_code` (wajib PKCE `S256`, single-use code atomik) dan `refresh_token` (token rotation otomatis), serta validasi `resource` (RFC 8707).
 3. **Integrasi Reuse dengan `api_tokens` & Static Token Backward Compatibility:**
    - Access token OAuth berumur pendek (`3600s`) diterbitkan sebagai baris `api_tokens` dengan ability `["mcp"]`, sehingga guard `ApiTokens`, middleware `RequireMcpAbility`, dan rate limiting `/api/mcp` terpakai ulang tanpa duplikasi.
