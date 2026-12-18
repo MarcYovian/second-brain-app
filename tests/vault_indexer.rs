@@ -1,14 +1,19 @@
 use std::path::PathBuf;
 
-use app::config::VaultConfig;
+use app::config::{EmbedderConfig, VaultConfig};
 use app::events::{NoteDeleted, NoteWritten};
 use app::jobs::{IndexNote, RebuildIndex, RemoveNote};
 use app::models::{Note, NoteLink, NoteTask, TaskPriority, TaskStatus};
-use app::vault::{IndexOutcome, Vault, index_full_vault, index_single_note, remove_note};
+use app::services::Embedder;
+use app::services::embedder::fake_embed_texts;
+use app::vault::{IndexOutcome, Vault, content_hash, index_full_vault, index_single_note, remove_note};
 use laravel::console::Signal;
+use laravel::db;
+use laravel::http::client;
 use laravel::queue;
 use laravel::testing::prelude::*;
 use laravel::time::civil;
+use serde_json::json;
 use tempfile::TempDir;
 
 struct VaultGuard(PathBuf);
@@ -27,6 +32,28 @@ fn isolated_vault_app() -> Application {
     app::testing::configure()
         .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
         .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
+        .create()
+}
+
+fn remote_embedder_vault_app() -> Application {
+    let dir = TempDir::new().expect("create temp vault");
+    let root = dir.keep();
+    let personal = root.join("personal");
+    std::fs::create_dir_all(&personal).expect("create personal vault dir");
+    app::testing::configure()
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("VAULT_PATH", personal.to_string_lossy().as_ref())
+        .with_env("APP_URL", "https://brain.example.com")
+        .with_env("EMBEDDER_URL", "http://app:8000/api/internal/embeddings")
+        .with_env("EMBEDDER_INTERNAL_TOKEN", "retry-secret")
+        .with_services(|app| {
+            let embedder = Embedder::from_config(app.config().section::<EmbedderConfig>());
+            app.instance(embedder.clone());
+            app.search().embed_with(move |texts| {
+                let embedder = embedder.clone();
+                async move { embedder.embed_texts(texts).await }
+            });
+        })
         .create()
 }
 
@@ -313,6 +340,111 @@ async fn vault_watch_shuts_down_cleanly_on_interrupt(app: Application) -> larave
         .await
         .assert_successful()
         .assert_error_output_contains("Vault watcher stopped.");
+
+    Ok(())
+}
+
+fn fake_embedder_response(req: &client::Request) -> serde_json::Value {
+    let texts: Vec<String> = req.data()["texts"]
+        .as_array()
+        .expect("texts array")
+        .iter()
+        .map(|v| v.as_str().expect("string").to_string())
+        .collect();
+    let vectors: Vec<Vec<f32>> = fake_embed_texts(texts).into_iter().map(Vec::from).collect();
+    json!({ "embeddings": vectors })
+}
+
+#[laravel::test(app = remote_embedder_vault_app)]
+async fn failed_embedding_sync_defers_content_hash_so_retry_completes_indexing(
+    _app: Application,
+) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    let v1_body = "---\ntitle: Retry Note\n---\n# Retry\nFirst chunk content.\n";
+    let v1_hash = content_hash(v1_body);
+    vault.write_atomic("02_wiki/retry.md", v1_body, true)?;
+
+    // 1. Simulate transient embedder failure during initial indexing.
+    let failing_http = client::fake()
+        .with("http://app:8000/api/internal/embeddings", 503)
+        .prevent_stray_requests();
+    let first_err = index_single_note(&ctx, "02_wiki/retry.md", false).await;
+    assert!(
+        first_err.is_err(),
+        "index_single_note should fail when search::sync fails"
+    );
+    failing_http.assert_sent(|req| {
+        req.has_header("host", "brain.example.com") && req.has_header("x-embedder-token", "retry-secret")
+    });
+    drop(failing_http);
+
+    let pending_note = Note::query()
+        .filter(Note::path.eq("02_wiki/retry.md"))
+        .first()
+        .await?
+        .expect("note row created inside transaction");
+    assert_eq!(pending_note.content_hash, "");
+
+    let note_id = pending_note.id;
+    let counts = db::query!(
+        "SELECT count(*)::bigint AS total, count(embedding)::bigint AS embedded FROM note_chunks WHERE note_id = {note_id}"
+    )
+    .select_one()
+    .await?
+    .expect("count row");
+    assert_eq!(counts.try_get::<i64>("total")?, 1);
+    assert_eq!(counts.try_get::<i64>("embedded")?, 0);
+
+    // 2. Retry with force = false once the embedder recovers: must NOT skip, and must embed + finalize hash.
+    let ok_http = client::fake()
+        .with("http://app:8000/api/internal/embeddings", fake_embedder_response)
+        .prevent_stray_requests();
+
+    let retried = index_single_note(&ctx, "02_wiki/retry.md", false).await?;
+    assert!(matches!(retried, IndexOutcome::Indexed { chunks: 1, .. }));
+
+    let finalized = Note::find_or_fail(pending_note.id).await?;
+    assert_eq!(finalized.content_hash, v1_hash);
+
+    let counts_after = db::query!(
+        "SELECT count(*)::bigint AS total, count(embedding)::bigint AS embedded FROM note_chunks WHERE note_id = {note_id}"
+    )
+    .select_one()
+    .await?
+    .expect("count row");
+    assert_eq!(counts_after.try_get::<i64>("total")?, 1);
+    assert_eq!(counts_after.try_get::<i64>("embedded")?, 1);
+
+    // 3. Unchanged note is now skipped as expected.
+    let skipped = index_single_note(&ctx, "02_wiki/retry.md", false).await?;
+    assert!(matches!(skipped, IndexOutcome::Skipped { .. }));
+    drop(ok_http);
+
+    // 4. Updating an already-indexed note clears its old hash if embedding fails, so retry re-indexes v2.
+    let v2_body = "---\ntitle: Retry Note\n---\n# Retry\nUpdated chunk content.\n";
+    let v2_hash = content_hash(v2_body);
+    vault.write_atomic("02_wiki/retry.md", v2_body, true)?;
+
+    let failing_v2 = client::fake()
+        .with("http://app:8000/api/internal/embeddings", 503)
+        .prevent_stray_requests();
+    assert!(index_single_note(&ctx, "02_wiki/retry.md", false).await.is_err());
+    drop(failing_v2);
+
+    let cleared = Note::find_or_fail(pending_note.id).await?;
+    assert_eq!(cleared.content_hash, "");
+
+    let ok_v2 = client::fake()
+        .with("http://app:8000/api/internal/embeddings", fake_embedder_response)
+        .prevent_stray_requests();
+    let recovered_v2 = index_single_note(&ctx, "02_wiki/retry.md", false).await?;
+    assert!(matches!(recovered_v2, IndexOutcome::Indexed { chunks: 1, .. }));
+    drop(ok_v2);
+
+    let finalized_v2 = Note::find_or_fail(pending_note.id).await?;
+    assert_eq!(finalized_v2.content_hash, v2_hash);
 
     Ok(())
 }
