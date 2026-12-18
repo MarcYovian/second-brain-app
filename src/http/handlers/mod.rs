@@ -10,6 +10,7 @@ pub mod dashboard;
 pub mod graph;
 pub mod index_rebuilds;
 pub mod integrations;
+pub mod internal_embeddings;
 pub mod mcp;
 pub mod notes;
 pub mod oauth;

@@ -15,7 +15,8 @@ use super::frontmatter::{extract_tags, extract_title, frontmatter_to_json, parse
 use super::links::{ExtractedLink, extract_links, resolve_link_target};
 use super::path::VaultPath;
 use super::scope::{
-    self, NewNote, NewNoteLink, NewNoteTask, create_chunk, create_note, insert_links, insert_tasks, load_note_paths,
+    self, NewNote, NewNoteChunk, NewNoteLink, NewNoteTask, create_note, insert_chunks, insert_links, insert_tasks,
+    load_note_paths,
 };
 use super::tasks::{ExtractedTask, extract_tasks};
 
@@ -80,6 +81,8 @@ pub async fn index_single_note(ctx: &VaultContext, rel_path: &str, force: bool) 
     let chunk_count = chunk_drafts.len();
     let link_count = extracted_links.len();
     let task_count = extracted_tasks.len();
+    // Defer committing `content_hash` until chunk embeddings finish syncing so retries never skip unembedded notes.
+    let initial_hash = if chunk_drafts.is_empty() { hash.as_str() } else { "" };
 
     let note_id = db::transaction(async |_| {
         let note = match existing {
@@ -89,7 +92,7 @@ pub async fn index_single_note(ctx: &VaultContext, rel_path: &str, force: bool) 
                     folder: &folder,
                     frontmatter: frontmatter.clone(),
                     tags: tags.clone(),
-                    content_hash: &hash,
+                    content_hash: initial_hash,
                     modified_at,
                     indexed_at,
                 })
@@ -105,7 +108,7 @@ pub async fn index_single_note(ctx: &VaultContext, rel_path: &str, force: bool) 
                         folder: &folder,
                         frontmatter: frontmatter.clone(),
                         tags: tags.clone(),
-                        content_hash: &hash,
+                        content_hash: initial_hash,
                         modified_at,
                         indexed_at,
                     },
@@ -121,6 +124,15 @@ pub async fn index_single_note(ctx: &VaultContext, rel_path: &str, force: bool) 
         Ok::<i64, laravel::Error>(note.id)
     })
     .await?;
+
+    if !chunk_drafts.is_empty() {
+        laravel::search::sync(scope::chunks(ctx).filter(NoteChunk::note_id.eq(note_id))).await?;
+        scope::notes(ctx)
+            .filter(Note::id.eq(note_id))
+            .update()
+            .content_hash(&hash)
+            .await?;
+    }
 
     Ok(IndexOutcome::Indexed {
         note_id,
@@ -195,11 +207,17 @@ async fn replace_note_chunks(ctx: &VaultContext, note_id: i64, drafts: &[NoteChu
         .delete()
         .await?;
 
-    for draft in drafts {
-        let heading = truncate_chars(&draft.heading, MAX_INDEXED_VARCHAR_CHARS);
-        let breadcrumb = truncate_chars(&draft.breadcrumb, MAX_INDEXED_VARCHAR_CHARS);
-        create_chunk(ctx, note_id, draft.position, &heading, &breadcrumb, &draft.content).await?;
-    }
+    let rows: Vec<NewNoteChunk> = drafts
+        .iter()
+        .map(|draft| NewNoteChunk {
+            note_id,
+            position: draft.position,
+            heading: truncate_chars(&draft.heading, MAX_INDEXED_VARCHAR_CHARS),
+            breadcrumb: truncate_chars(&draft.breadcrumb, MAX_INDEXED_VARCHAR_CHARS),
+            content: draft.content.clone(),
+        })
+        .collect();
+    insert_chunks(ctx, rows).await?;
 
     Ok(())
 }

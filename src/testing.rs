@@ -34,6 +34,7 @@ pub fn configure() -> ApplicationBuilder {
             ("WORKFLOW_STORE", "memory"),
         ])
         .with_services(|app| {
+            app.instance(crate::services::Embedder::fake());
             app.search()
                 .embed_with(|texts| async move { Ok(crate::services::embedder::fake_embed_texts(texts)) });
         })

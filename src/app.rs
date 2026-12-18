@@ -1,6 +1,7 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
+use crate::config::EmbedderConfig;
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
@@ -23,7 +24,7 @@ pub fn configure() -> ApplicationBuilder {
                 .health("/up");
         })
         .with_services(|app| {
-            let embedder = Embedder::from_env();
+            let embedder = Embedder::from_config(app.config().section::<EmbedderConfig>());
             app.instance(embedder.clone());
             app.search().embed_with(move |texts| {
                 let embedder = embedder.clone();

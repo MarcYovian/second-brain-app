@@ -64,6 +64,14 @@ pub struct NewNoteLink {
     pub context: String,
 }
 
+pub struct NewNoteChunk {
+    pub note_id: i64,
+    pub position: i32,
+    pub heading: String,
+    pub breadcrumb: String,
+    pub content: String,
+}
+
 pub struct NewNoteTask {
     pub note_id: i64,
     pub line: i32,
@@ -88,23 +96,22 @@ pub async fn create_note(ctx: &VaultContext, new: NewNote<'_>) -> laravel::Resul
     .await
 }
 
-pub async fn create_chunk(
-    ctx: &VaultContext,
-    note_id: i64,
-    position: i32,
-    heading: &str,
-    breadcrumb: &str,
-    content: &str,
-) -> laravel::Result<NoteChunk> {
-    create!(NoteChunk {
-        vault_id: ctx.id(),
-        note_id,
-        position,
-        heading,
-        breadcrumb,
-        content,
-    })
-    .await
+pub async fn insert_chunks(ctx: &VaultContext, new_chunks: Vec<NewNoteChunk>) -> laravel::Result<()> {
+    let vault_id = ctx.id();
+    for chunk in new_chunks.chunks(500) {
+        let rows = chunk.iter().map(|item| {
+            row!(NoteChunk {
+                vault_id,
+                note_id: item.note_id,
+                position: item.position,
+                heading: item.heading.clone(),
+                breadcrumb: item.breadcrumb.clone(),
+                content: item.content.clone(),
+            })
+        });
+        NoteChunk::insert(rows).await?;
+    }
+    Ok(())
 }
 
 pub async fn insert_links(ctx: &VaultContext, new_links: Vec<NewNoteLink>) -> laravel::Result<()> {
