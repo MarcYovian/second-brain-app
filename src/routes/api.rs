@@ -1,13 +1,15 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::Throttle;
+use laravel::http::middleware::{Throttle, Timeout};
 use laravel::prelude::*;
+use laravel::time::ToSpan;
 use serde_json::json;
 
+use crate::config::EmbedderSettings;
 use crate::http::guards::ApiTokens;
-use crate::http::handlers::{captures, daily_harvests, mcp, telegram_webhooks, web_clips};
+use crate::http::handlers::{captures, daily_harvests, internal_embeddings, mcp, telegram_webhooks, web_clips};
 use crate::http::middleware::{
-    McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility, ResolveVault, TelegramSecret,
-    throttle_vault_harvest, throttle_vault_mcp,
+    InternalEmbedderSecret, McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility,
+    ResolveVault, TelegramSecret, throttle_vault_harvest, throttle_vault_mcp,
 };
 
 pub fn routes(route: &mut Router) {
@@ -63,6 +65,12 @@ pub fn routes(route: &mut Router) {
     route
         .post("/v1/webhooks/telegram", telegram_webhooks::store)
         .middleware(TelegramSecret);
+
+    let embedder_timeout_secs =
+        i64::try_from(EmbedderSettings::from_env().http_timeout.as_secs().max(1)).unwrap_or(120);
+    route
+        .post("/internal/embeddings", internal_embeddings::store)
+        .middleware((InternalEmbedderSecret, Timeout::after(embedder_timeout_secs.seconds())));
 
     route
         .middleware((

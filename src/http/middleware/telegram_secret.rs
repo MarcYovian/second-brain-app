@@ -2,6 +2,7 @@ use laravel::http::{Middleware, Next, Request, Response, StatusCode};
 use laravel::prelude::*;
 use serde_json::json;
 
+use super::constant_time_eq;
 use crate::config::TelegramConfig;
 
 /// Middleware verifying `X-Telegram-Bot-Api-Secret-Token` in constant time.
@@ -30,15 +31,4 @@ impl Middleware for TelegramSecret {
 
         Ok(next.run(request).await)
     }
-}
-
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
 }

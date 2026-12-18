@@ -8,13 +8,17 @@ x-app: &app
     working_dir: /app
     env_file:
         - .env
-    environment:
+    environment: &app-env
         SERVER_HOST: 0.0.0.0
         SERVER_PORT: '8000'
         VAULTS_ROOT: /vaults
         # VAULT_PATH: /vault  # legacy single-vault fallback for pre-multi-vault migration only
         FASTEMBED_CACHE_PATH: /fastembed_cache
         ORT_DYLIB_PATH: /usr/local/lib/libonnxruntime.so
+        MIMALLOC_PURGE_DELAY: '0'
+        MIMALLOC_PURGE_DECOMMITS: '1'
+        EMBEDDER_INTERNAL_TOKEN: ${EMBEDDER_INTERNAL_TOKEN:-${APP_KEY}}
+        EMBEDDER_BATCH_SIZE: ${EMBEDDER_BATCH_SIZE:-16}
     volumes:
         - app_storage:/app/storage
         - fastembed_cache:/fastembed_cache
@@ -55,6 +59,13 @@ services:
         <<: *app
         container_name: second_brain_app
         command: ['/app/second-brain-app']
+        environment:
+            <<: *app-env
+            EMBEDDER_URL: ''
+            EMBEDDER_INTRA_THREADS: ${EMBEDDER_INTRA_THREADS:-2}
+            EMBEDDER_INTER_THREADS: ${EMBEDDER_INTER_THREADS:-1}
+            OMP_NUM_THREADS: ${EMBEDDER_INTRA_THREADS:-2}
+            EMBEDDER_IDLE_TTL_SECS: ${EMBEDDER_IDLE_TTL_SECS:-300}
         ports:
             - '127.0.0.1:${APP_PORT:-8098}:8000'
         depends_on:
@@ -75,10 +86,15 @@ services:
         <<: *app
         container_name: second_brain_queue
         command: ['/app/second-brain-app', 'queue:work']
+        environment:
+            <<: *app-env
+            EMBEDDER_URL: http://app:8000/api/internal/embeddings
         depends_on:
             migrate:
                 condition: service_completed_successfully
-        mem_limit: 2048m
+            app:
+                condition: service_healthy
+        mem_limit: 512m
 
     scheduler:
         <<: *app
