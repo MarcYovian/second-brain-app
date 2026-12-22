@@ -43,6 +43,7 @@ function VaultRow({ vault, isOnlyActive }: { vault: VaultSummary; isOnlyActive: 
         name: vault.name,
         is_default: vault.is_default,
         notify_telegram: vault.notify_telegram,
+        custom_host: vault.custom_host ?? '',
     });
 
     function openEdit() {
@@ -50,6 +51,7 @@ function VaultRow({ vault, isOnlyActive }: { vault: VaultSummary; isOnlyActive: 
             name: vault.name,
             is_default: vault.is_default,
             notify_telegram: vault.notify_telegram,
+            custom_host: vault.custom_host ?? '',
         });
         setConfirmArchive(false);
         setEditing(true);
@@ -113,6 +115,17 @@ function VaultRow({ vault, isOnlyActive }: { vault: VaultSummary; isOnlyActive: 
                         </code>
                         <CopyMcpButton path={mcpPath} />
                     </div>
+                    {vault.subdomain_mcp_url && (
+                        <div className="flex flex-wrap items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
+                            <span className="text-[11px] font-medium text-violet-600 dark:text-violet-400">
+                                Gemini / OAuth:
+                            </span>
+                            <code className="rounded bg-violet-500/10 px-1.5 py-0.5 font-mono text-[11px] text-violet-800 dark:text-violet-200">
+                                {vault.subdomain_mcp_url}
+                            </code>
+                            <CopyMcpButton path={vault.subdomain_mcp_url} />
+                        </div>
+                    )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -202,7 +215,25 @@ function VaultRow({ vault, isOnlyActive }: { vault: VaultSummary; isOnlyActive: 
                             {errors.name && <p className="mt-1 text-xs text-rose-500">{errors.name}</p>}
                         </div>
 
-                        <div className="flex flex-col justify-end gap-2.5">
+                        <div>
+                            <label
+                                htmlFor={`vault-host-${vault.id}`}
+                                className="mb-1 block text-xs font-medium text-zinc-600 dark:text-zinc-300"
+                            >
+                                Custom MCP Hostname (optional)
+                            </label>
+                            <input
+                                id={`vault-host-${vault.id}`}
+                                type="text"
+                                value={data.custom_host}
+                                onChange={(event) => setData('custom_host', event.target.value)}
+                                placeholder="Leave blank to use VAULT_HOST_SUFFIX"
+                                className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                            />
+                            {errors.custom_host && <p className="mt-1 text-xs text-rose-500">{errors.custom_host}</p>}
+                        </div>
+
+                        <div className="flex flex-col justify-end gap-2.5 md:col-span-2">
                             <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-zinc-700 dark:text-zinc-300">
                                 <input
                                     type="checkbox"

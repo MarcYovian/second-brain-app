@@ -1,5 +1,5 @@
 use laravel::auth::Authenticate;
-use laravel::http::middleware::{Throttle, Timeout};
+use laravel::http::middleware::Timeout;
 use laravel::prelude::*;
 use laravel::time::ToSpan;
 use serde_json::json;
@@ -8,8 +8,9 @@ use crate::config::EmbedderSettings;
 use crate::http::guards::ApiTokens;
 use crate::http::handlers::{captures, daily_harvests, internal_embeddings, mcp, telegram_webhooks, web_clips};
 use crate::http::middleware::{
-    InternalEmbedderSecret, McpWwwAuthenticate, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility,
-    ResolveVault, TelegramSecret, throttle_vault_harvest, throttle_vault_mcp,
+    InternalEmbedderSecret, McpWwwAuthenticate, RejectUnknownVaultHost, RequireCaptureAbility, RequireHarvestAbility,
+    RequireMcpAbility, ResolveHostOrLegacyVault, ResolveVault, TelegramSecret, throttle_vault_harvest,
+    throttle_vault_mcp,
 };
 
 pub fn routes(route: &mut Router) {
@@ -19,6 +20,7 @@ pub fn routes(route: &mut Router) {
     route
         .prefix("/v/{slug}")
         .middleware((
+            RejectUnknownVaultHost,
             McpWwwAuthenticate,
             Authenticate::via::<ApiTokens>(),
             ResolveVault,
@@ -32,7 +34,12 @@ pub fn routes(route: &mut Router) {
 
     route
         .prefix("/v/{slug}")
-        .middleware((Authenticate::via::<ApiTokens>(), ResolveVault, RequireCaptureAbility))
+        .middleware((
+            RejectUnknownVaultHost,
+            Authenticate::via::<ApiTokens>(),
+            ResolveVault,
+            RequireCaptureAbility,
+        ))
         .group(|route| {
             route.post("/captures", captures::store_vault);
             route.post("/web-clips", web_clips::store_vault);
@@ -41,25 +48,33 @@ pub fn routes(route: &mut Router) {
     route
         .post("/v/{slug}/daily-harvests", daily_harvests::store_vault)
         .middleware((
+            RejectUnknownVaultHost,
             Authenticate::via::<ApiTokens>(),
             ResolveVault,
             RequireHarvestAbility,
             throttle_vault_harvest,
         ));
 
-    // Legacy single-grant compatibility routes
+    // Subdomain-scoped or legacy single-grant compatibility routes
     route
         .prefix("/v1")
-        .middleware((Authenticate::via::<ApiTokens>(), RequireCaptureAbility))
+        .middleware((
+            RejectUnknownVaultHost,
+            Authenticate::via::<ApiTokens>(),
+            ResolveHostOrLegacyVault,
+            RequireCaptureAbility,
+        ))
         .group(|route| {
             route.post("/captures", captures::store);
             route.post("/web-clips", web_clips::store);
         });
 
     route.post("/v1/daily-harvests", daily_harvests::store).middleware((
+        RejectUnknownVaultHost,
         Authenticate::via::<ApiTokens>(),
+        ResolveHostOrLegacyVault,
         RequireHarvestAbility,
-        Throttle::per_minute(60).bucket("harvest"),
+        throttle_vault_harvest,
     ));
 
     route
@@ -74,10 +89,12 @@ pub fn routes(route: &mut Router) {
 
     route
         .middleware((
+            RejectUnknownVaultHost,
             McpWwwAuthenticate,
             Authenticate::via::<ApiTokens>(),
+            ResolveHostOrLegacyVault,
             RequireMcpAbility,
-            Throttle::per_minute(120).bucket("mcp"),
+            throttle_vault_mcp,
         ))
         .group(|route| {
             route.post("/mcp", mcp::store);
