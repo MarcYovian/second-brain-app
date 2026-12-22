@@ -23,8 +23,8 @@ pub use frontmatter::{
 };
 pub use git::{GitIdentity, GitSyncResult, SyncLock, acquire_sync_lock, git_sync};
 pub use host::{
-    HostVaultMatch, normalize_host, normalized_host_suffix, primary_app_host, resolve_host_vault, validate_custom_host,
-    vault_subdomain_host, vault_subdomain_mcp_url,
+    HostVaultMatch, extract_host_from_url, normalize_host, normalized_host_suffix, primary_app_host,
+    resolve_host_vault, validate_custom_host, vault_subdomain_host, vault_subdomain_mcp_url, vault_trusted_hosts,
 };
 pub use indexer::{IndexOutcome, IndexSummary, index_full_vault, index_single_note, remove_note};
 pub use links::{ExtractedLink, extract_links, resolve_link_target};

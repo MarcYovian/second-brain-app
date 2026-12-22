@@ -1,11 +1,12 @@
 use laravel::foundation::ApplicationBuilder;
 use laravel::{Application, inertia, model};
 
-use crate::config::EmbedderConfig;
+use crate::config::{EmbedderConfig, VaultConfig};
 use crate::http::middleware::{HandleInertiaRequests, example_middleware};
 use crate::models::User;
 use crate::routes;
 use crate::services::Embedder;
+use crate::vault::vault_trusted_hosts;
 
 laravel::db::migrations!(fn migrations = "database/migrations");
 
@@ -31,8 +32,13 @@ pub fn configure() -> ApplicationBuilder {
                 async move { embedder.embed_texts(texts).await }
             });
         })
-        .with_middleware(|middleware, _| {
-            middleware.trust_proxies(["*"]).web(|web| {
+        .with_middleware(|middleware, config| {
+            middleware.trust_proxies(["*"]);
+            let vault_config = config.section::<VaultConfig>();
+            if let Some(trusted_hosts) = vault_trusted_hosts(&config.app.url, vault_config) {
+                middleware.trust_hosts(trusted_hosts);
+            }
+            middleware.web(|web| {
                 web.append(inertia::middleware(HandleInertiaRequests))
                     .append(example_middleware);
             });
