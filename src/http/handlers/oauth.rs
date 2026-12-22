@@ -12,11 +12,12 @@ use laravel::url;
 use serde::Serialize;
 use serde_json::{Value, json};
 
-use crate::config::OAuthConfig;
+use crate::config::{OAuthConfig, VaultConfig};
 use crate::http::middleware::is_valid_slug_param;
 use crate::models::{
     ApiToken, ApiTokenVault, OAuthAuthCode, OAuthClient, OAuthRefreshToken, User, VaultRecord, is_valid_redirect_uri,
 };
+use crate::vault::{HostVaultMatch, resolve_host_vault};
 
 const ALLOWED_SCOPE: &str = "mcp";
 
@@ -92,13 +93,50 @@ async fn resolve_default_vault_for_oauth(owner_user_id: Option<u64>) -> laravel:
     }
 }
 
-/// Validate `resource` (RFC 8707): accepts `{app_url}/api/v/{slug}/mcp` (active vault) or `{app_url}/api/mcp` / `{app_url}`.
+/// Validate `resource` (RFC 8707), scoped strictly to the matched vault subdomain when present.
 async fn normalize_and_validate_resource(
     raw: Option<&str>,
     owner_user_id: Option<u64>,
+    host_match: &HostVaultMatch,
 ) -> laravel::Result<Result<ResolvedOAuthTarget, &'static str>> {
     let app_root = url::to("/").trim_end_matches('/').to_string();
     let canonical_legacy_mcp = url::to("/api/mcp").trim_end_matches('/').to_string();
+
+    if let HostVaultMatch::UnknownVaultHost = host_match {
+        return Ok(Err("The requested resource indicator does not match this MCP server."));
+    }
+
+    if let HostVaultMatch::Matched(host_vault) = host_match {
+        if let Some(uid) = owner_user_id
+            && host_vault.user_id != uid
+        {
+            return Ok(Err("The requested resource indicator does not match this MCP server."));
+        }
+
+        let canonical_vault_mcp = format!("{app_root}/api/v/{}/mcp", host_vault.slug);
+        let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+            return Ok(Ok(ResolvedOAuthTarget {
+                canonical_resource: Some(canonical_legacy_mcp),
+                vault: (**host_vault).clone(),
+            }));
+        };
+
+        let candidate = trimmed.trim_end_matches('/');
+        if candidate == canonical_legacy_mcp || candidate == app_root {
+            return Ok(Ok(ResolvedOAuthTarget {
+                canonical_resource: Some(canonical_legacy_mcp),
+                vault: (**host_vault).clone(),
+            }));
+        }
+        if candidate == canonical_vault_mcp {
+            return Ok(Ok(ResolvedOAuthTarget {
+                canonical_resource: Some(canonical_vault_mcp),
+                vault: (**host_vault).clone(),
+            }));
+        }
+
+        return Ok(Err("The requested resource indicator does not match this MCP server."));
+    }
 
     let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
         let Some(vault) = resolve_default_vault_for_oauth(owner_user_id).await? else {
@@ -305,8 +343,15 @@ fn redirect_response(request: &Request, target_url: &str) -> laravel::Result<Res
 /// `GET /oauth/authorize`: Validate OAuth 2.1 request and render the consent page.
 pub async fn authorize_show(
     Authenticated(user): Authenticated<User>,
+    vault_config: Section<VaultConfig>,
     Query(query): Query<AuthorizeQuery>,
+    request: Request,
 ) -> laravel::Result<Response> {
+    let host_match = resolve_host_vault(&request.host(), &vault_config).await?;
+    if matches!(host_match, HostVaultMatch::UnknownVaultHost) {
+        return Err(laravel::abort(404));
+    }
+
     // Never redirect on invalid client_id or unregistered redirect_uri (prevents open redirect).
     let (client, redirect_uri) =
         match validate_authorize_client_and_redirect(query.client_id.as_deref(), query.redirect_uri.as_deref()).await {
@@ -344,7 +389,7 @@ pub async fn authorize_show(
         Err(msg) => return redirect_with_error("invalid_scope", msg),
     };
 
-    let target = match normalize_and_validate_resource(query.resource.as_deref(), Some(user.id)).await? {
+    let target = match normalize_and_validate_resource(query.resource.as_deref(), Some(user.id), &host_match).await? {
         Ok(t) => t,
         Err(msg) => return redirect_with_error("invalid_target", msg),
     };
@@ -378,8 +423,14 @@ pub async fn authorize_show(
 pub async fn authorize_store(
     Authenticated(user): Authenticated<User>,
     oauth_config: Section<OAuthConfig>,
+    vault_config: Section<VaultConfig>,
     request: Request,
 ) -> laravel::Result<Response> {
+    let host_match = resolve_host_vault(&request.host(), &vault_config).await?;
+    if matches!(host_match, HostVaultMatch::UnknownVaultHost) {
+        return Err(laravel::abort(404));
+    }
+
     let input: AuthorizeDecisionInput = request.parse()?;
 
     let (client, redirect_uri) =
@@ -420,7 +471,7 @@ pub async fn authorize_store(
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_scope", msg)),
     };
 
-    let target = match normalize_and_validate_resource(input.resource.as_deref(), Some(user.id)).await? {
+    let target = match normalize_and_validate_resource(input.resource.as_deref(), Some(user.id), &host_match).await? {
         Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
@@ -562,7 +613,16 @@ async fn mint_oauth_token_pair(
 }
 
 /// `POST /oauth/token`: Exchange an authorization code (with PKCE S256) or refresh token for an access token.
-pub async fn token(oauth_config: Section<OAuthConfig>, request: Request) -> laravel::Result<Response> {
+pub async fn token(
+    oauth_config: Section<OAuthConfig>,
+    vault_config: Section<VaultConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    let host_match = resolve_host_vault(&request.host(), &vault_config).await?;
+    if matches!(host_match, HostVaultMatch::UnknownVaultHost) {
+        return Err(laravel::abort(404));
+    }
+
     let Ok(input) = request.parse::<TokenRequestInput>() else {
         return Ok(oauth_error_json(
             StatusCode::BAD_REQUEST,
@@ -578,8 +638,8 @@ pub async fn token(oauth_config: Section<OAuthConfig>, request: Request) -> lara
 
     let grant_type = input.grant_type.as_deref().map(str::trim).unwrap_or_default();
     match grant_type {
-        "authorization_code" => handle_authorization_code_grant(&client, &input, &oauth_config).await,
-        "refresh_token" => handle_refresh_token_grant(&client, &input, &oauth_config).await,
+        "authorization_code" => handle_authorization_code_grant(&client, &input, &oauth_config, &host_match).await,
+        "refresh_token" => handle_refresh_token_grant(&client, &input, &oauth_config, &host_match).await,
         "" => Ok(oauth_error_json(
             StatusCode::BAD_REQUEST,
             "invalid_request",
@@ -597,6 +657,7 @@ async fn handle_authorization_code_grant(
     client: &OAuthClient,
     input: &TokenRequestInput,
     oauth_config: &OAuthConfig,
+    host_match: &HostVaultMatch,
 ) -> laravel::Result<Response> {
     let Some(raw_code) = input.code.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(oauth_error_json(
@@ -620,7 +681,7 @@ async fn handle_authorization_code_grant(
         ));
     };
 
-    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None).await? {
+    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None, host_match).await? {
         Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
@@ -644,6 +705,16 @@ async fn handle_authorization_code_grant(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
             "Authorization code is expired, already used, or bound to another client/redirect.",
+        ));
+    }
+
+    if let HostVaultMatch::Matched(host_vault) = host_match
+        && auth_code.vault_id != host_vault.id
+    {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "Authorization code cannot be redeemed on another vault host.",
         ));
     }
 
@@ -734,6 +805,7 @@ async fn handle_refresh_token_grant(
     client: &OAuthClient,
     input: &TokenRequestInput,
     oauth_config: &OAuthConfig,
+    host_match: &HostVaultMatch,
 ) -> laravel::Result<Response> {
     let Some(raw_refresh) = input.refresh_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
         return Ok(oauth_error_json(
@@ -743,7 +815,7 @@ async fn handle_refresh_token_grant(
         ));
     };
 
-    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None).await? {
+    let requested_target = match normalize_and_validate_resource(input.resource.as_deref(), None, host_match).await? {
         Ok(t) => t,
         Err(msg) => return Ok(oauth_error_json(StatusCode::BAD_REQUEST, "invalid_target", msg)),
     };
@@ -763,6 +835,16 @@ async fn handle_refresh_token_grant(
             StatusCode::BAD_REQUEST,
             "invalid_grant",
             "Refresh token is revoked, expired, or does not belong to this client.",
+        ));
+    }
+
+    if let HostVaultMatch::Matched(host_vault) = host_match
+        && rt.vault_id != host_vault.id
+    {
+        return Ok(oauth_error_json(
+            StatusCode::BAD_REQUEST,
+            "invalid_target",
+            "Refresh token cannot be redeemed on another vault host.",
         ));
     }
 
@@ -847,7 +929,18 @@ async fn handle_refresh_token_grant(
 }
 
 /// `POST /oauth/register`: Optional RFC 7591 Dynamic Client Registration gated by `OAUTH_ALLOW_DCR`.
-pub async fn register(oauth_config: Section<OAuthConfig>, request: Request) -> laravel::Result<Response> {
+pub async fn register(
+    oauth_config: Section<OAuthConfig>,
+    vault_config: Section<VaultConfig>,
+    request: Request,
+) -> laravel::Result<Response> {
+    if matches!(
+        resolve_host_vault(&request.host(), &vault_config).await?,
+        HostVaultMatch::UnknownVaultHost
+    ) {
+        return Err(laravel::abort(404));
+    }
+
     if !oauth_config.allow_dcr {
         return Ok(oauth_error_json(
             StatusCode::FORBIDDEN,

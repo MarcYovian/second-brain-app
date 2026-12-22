@@ -105,6 +105,16 @@ impl VaultRecord {
         Ok(vault)
     }
 
+    /// Return the optional explicit custom MCP hostname stored in `settings.host`.
+    pub fn custom_host(&self) -> Option<String> {
+        self.settings
+            .get("host")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_ascii_lowercase())
+    }
+
     /// Build `GitIdentity` from per-vault `settings` JSON, falling back to global `VaultConfig`.
     pub fn git_identity(&self, fallback: &VaultConfig) -> GitIdentity {
         let setting_str = |key: &str| {

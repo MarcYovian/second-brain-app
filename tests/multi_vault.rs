@@ -4,22 +4,20 @@ use std::process::Command;
 
 use app::actions::capture_text;
 use app::config::VaultConfig;
-use app::http::handlers::oauth_metadata;
 use app::jobs::{GenerateWeeklyReview, IndexNote, RebuildIndex, RemoveNote, SynthesizeInbox};
 use app::models::{
     ApiToken, ApiTokenVault, AutomationRun, AutomationTrigger, McpAuditLog, Note, OAuthClient, User, VaultRecord,
 };
 use app::vault::{
     ComplexFilter, PeriodType, ProvisionVaultRequest, RESERVED_SLUGS, complex_search, derive_slug, hybrid_search,
-    index_full_vault, index_single_note, periodic_note_path, provision_vault, remove_note, scope, search_by_tag,
-    simple_search, validate_slug,
+    index_full_vault, index_single_note, normalize_host, periodic_note_path, provision_vault, remove_note, scope,
+    search_by_tag, simple_search, validate_custom_host, validate_slug,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use laravel::db;
 use laravel::http::{StatusCode, client};
 use laravel::model::{create, update};
-use laravel::prelude::Params;
 use laravel::queue;
 use laravel::testing::prelude::*;
 use serde_json::{Value, json};
@@ -948,9 +946,13 @@ async fn oauth_per_vault_binds_resource_and_blocks_cross_vault_exchange_or_refre
             "https://brain.example.com/.well-known/oauth-protected-resource/api/v/kantor/mcp",
         );
 
-    // 2. Verify oauth_metadata::protected_resource_vault_mcp returns vault-specific resource
-    let meta_json = oauth_metadata::protected_resource_vault_mcp(Params("kantor".to_string())).await?;
-    assert_eq!(meta_json.0["resource"], "https://brain.example.com/api/v/kantor/mcp");
+    // 2. Verify /.well-known/oauth-protected-resource/api/v/kantor/mcp returns vault-specific resource
+    let meta_res = app.get("/.well-known/oauth-protected-resource/api/v/kantor/mcp").await;
+    meta_res.assert_ok();
+    assert_eq!(
+        meta_res.json()["resource"],
+        "https://brain.example.com/api/v/kantor/mcp"
+    );
 
     let (client_id, secret_pair) = OAuthClient::generate_credentials(true);
     let (client_secret, secret_hash) = secret_pair.expect("secret");
@@ -1672,5 +1674,443 @@ async fn console_vault_lifecycle_token_grants_and_error_isolation_work(app: Appl
         .assert_error_output_contains("only active vault");
 
     let _ = archived_by_owner;
+    Ok(())
+}
+
+fn subdomain_vault_app() -> Application {
+    let dir = TempDir::new().expect("create temp vault");
+    let root = dir.keep();
+    app::testing::configure()
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_env("APP_URL", "https://brain.example.com")
+        .with_env("VAULT_HOST_SUFFIX", "-brain.example.com")
+        .create()
+}
+
+fn pkce_pair(seed: &str) -> (String, String) {
+    let verifier = format!("verifier_{seed}_abcdefghijklmnopqrstuvwxyz0123456789");
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+    (verifier, challenge)
+}
+
+#[laravel::test(app = subdomain_vault_app)]
+async fn host_subdomain_routing_oauth_isolation_and_dynamic_vaults(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    // 1. Unit checks on host normalization and custom host validation
+    assert_eq!(
+        normalize_host("Kantor-Brain.Example.COM:443."),
+        Some("kantor-brain.example.com".into())
+    );
+    assert_eq!(normalize_host("[::1]:8000"), Some("::1".into()));
+    assert_eq!(normalize_host("bad/host"), None);
+    assert!(validate_custom_host("https://work.example.com", Some("brain.example.com")).is_err());
+    assert!(validate_custom_host("work.example.com:8080", Some("brain.example.com")).is_err());
+    assert!(validate_custom_host("127.0.0.1", Some("brain.example.com")).is_err());
+    assert!(validate_custom_host("brain.example.com", Some("brain.example.com")).is_err());
+    assert_eq!(
+        validate_custom_host("Work-Docs.Example.COM", Some("brain.example.com"))?,
+        "work-docs.example.com"
+    );
+
+    // 2. Provision two vaults with arbitrary non-hardcoded names
+    let vault_alpha = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Alpha Space",
+            slug: Some("alpha"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    let vault_beta = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Beta Corp",
+            slug: Some("beta"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let ctx_alpha = app::testing::vault_context_for(&vault_alpha)?;
+    let ctx_beta = app::testing::vault_context_for(&vault_beta)?;
+    capture_text(&ctx_alpha, "Alpha Secret", "ALPHA_ONLY_TOKEN", &[]).await?;
+    capture_text(&ctx_beta, "Beta Secret", "BETA_ONLY_TOKEN", &[]).await?;
+
+    // 3. Discovery matrix: matched subdomains -> 200, primary root PRM -> 404, unknown/wildcard -> 404
+    for (host, expected_origin) in [
+        ("alpha-brain.example.com", "https://alpha-brain.example.com"),
+        ("beta-brain.example.com", "https://beta-brain.example.com"),
+    ] {
+        let prm = app
+            .get(format!("http://{host}/.well-known/oauth-protected-resource"))
+            .header("x-forwarded-proto", "https")
+            .await;
+        prm.assert_ok();
+        let prm_json: Value = prm.json();
+        assert_eq!(prm_json["resource"], format!("{expected_origin}/api/mcp"));
+        assert_eq!(prm_json["authorization_servers"], json!([expected_origin]));
+
+        let as_meta = app
+            .get(format!("http://{host}/.well-known/oauth-authorization-server"))
+            .header("x-forwarded-proto", "https")
+            .await;
+        as_meta.assert_ok();
+        assert_eq!(as_meta.json()["issuer"], expected_origin);
+        assert_eq!(
+            as_meta.json()["authorization_endpoint"],
+            format!("{expected_origin}/oauth/authorize")
+        );
+    }
+
+    // Primary host keeps PR #20 behavior (root PRM 404)
+    app.get("http://brain.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+
+    // Unknown/wildcard subdomains fail closed with 404 on every surface
+    for bad_url in [
+        "http://ghost-brain.example.com/.well-known/oauth-protected-resource",
+        "http://random.example.com/.well-known/oauth-authorization-server",
+        "http://random.example.com/login",
+    ] {
+        app.get(bad_url)
+            .header("x-forwarded-proto", "https")
+            .await
+            .assert_not_found();
+    }
+    app.post("http://ghost-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .await
+        .assert_not_found();
+
+    // 4. Web UI surface restriction on subdomains
+    let root_redirect = app
+        .get("http://beta-brain.example.com/")
+        .header("x-forwarded-proto", "https")
+        .await;
+    root_redirect.assert_status(StatusCode::FOUND);
+    assert_eq!(
+        root_redirect.header("location"),
+        Some("https://brain.example.com/v/beta/dashboard")
+    );
+    app.get("http://beta-brain.example.com/v/alpha/notes")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+    app.get("http://beta-brain.example.com/vaults")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+    app.get("http://beta-brain.example.com/api-tokens")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+
+    // 5. Bearer token isolation via subdomain /api/mcp (never falls back to single-grant of another vault)
+    let (plain_alpha, hash_alpha) = ApiToken::generate_token();
+    let tok_alpha = create!(ApiToken {
+        user_id: user.id,
+        name: "alpha-only",
+        token_hash: &hash_alpha,
+        abilities: json!(["mcp"]),
+    })
+    .await?;
+    ApiTokenVault::grant(tok_alpha.id, vault_alpha.id, None).await?;
+
+    let (plain_beta, hash_beta) = ApiToken::generate_token();
+    let tok_beta = create!(ApiToken {
+        user_id: user.id,
+        name: "beta-only",
+        token_hash: &hash_beta,
+        abilities: json!(["mcp"]),
+    })
+    .await?;
+    ApiTokenVault::grant(tok_beta.id, vault_beta.id, None).await?;
+
+    app.post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&plain_alpha)
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .await
+        .assert_not_found();
+
+    app.post("http://beta-brain.example.com/api/v/alpha/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&plain_alpha)
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .await
+        .assert_not_found();
+
+    let beta_init = app
+        .post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&plain_beta)
+        .json(
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }),
+        )
+        .await;
+    beta_init.assert_ok();
+    assert_eq!(beta_init.json()["result"]["serverInfo"]["name"], "second-brain:beta");
+
+    let unauth_beta = app
+        .post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .json(json!({ "jsonrpc": "2.0", "id": 3, "method": "ping" }))
+        .await;
+    unauth_beta
+        .assert_status(StatusCode::UNAUTHORIZED)
+        .assert_header_contains(
+            "www-authenticate",
+            "resource_metadata=\"https://beta-brain.example.com/.well-known/oauth-protected-resource\"",
+        );
+
+    // 6. Full OAuth 2.1 PKCE flow on separate subdomains with separate OAuth clients
+    let redirect_uri = "https://oauth-redirect.googleusercontent.com/r/gemini";
+    let (cid_alpha, sec_alpha_pair) = OAuthClient::generate_credentials(true);
+    let (sec_alpha, sec_alpha_hash) = sec_alpha_pair.unwrap();
+    create!(OAuthClient {
+        user_id: user.id,
+        name: "Gemini Alpha",
+        client_id: &cid_alpha,
+        client_secret_hash: Some(sec_alpha_hash.as_str()),
+        redirect_uris: json!([redirect_uri]),
+        is_dynamic: false,
+    })
+    .await?;
+
+    let (cid_beta, sec_beta_pair) = OAuthClient::generate_credentials(true);
+    let (sec_beta, sec_beta_hash) = sec_beta_pair.unwrap();
+    create!(OAuthClient {
+        user_id: user.id,
+        name: "Gemini Beta",
+        client_id: &cid_beta,
+        client_secret_hash: Some(sec_beta_hash.as_str()),
+        redirect_uris: json!([redirect_uri]),
+        is_dynamic: false,
+    })
+    .await?;
+
+    let (verifier_a, challenge_a) = pkce_pair("alpha");
+    let (verifier_b, challenge_b) = pkce_pair("beta");
+
+    // Cross-vault resource rejected on beta-brain consent screen
+    let cross_res = app
+        .post("http://beta-brain.example.com/oauth/authorize")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "client_id": cid_beta,
+            "redirect_uri": redirect_uri,
+            "decision": "approve",
+            "scope": "mcp",
+            "code_challenge": challenge_b,
+            "code_challenge_method": "S256",
+            "resource": "https://beta-brain.example.com/api/v/alpha/mcp"
+        }))
+        .await;
+    cross_res.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(cross_res.json()["error"], "invalid_target");
+
+    // Approve alpha on alpha-brain and beta on beta-brain
+    let approve_a = app
+        .post("http://alpha-brain.example.com/oauth/authorize")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "client_id": cid_alpha,
+            "redirect_uri": redirect_uri,
+            "decision": "approve",
+            "scope": "mcp",
+            "code_challenge": challenge_a,
+            "code_challenge_method": "S256",
+            "resource": "https://alpha-brain.example.com/api/mcp"
+        }))
+        .await;
+    approve_a.assert_status(StatusCode::FOUND);
+    let code_a = approve_a
+        .header("location")
+        .unwrap()
+        .split("code=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+
+    // Redeeming alpha's auth code on beta-brain (even WITHOUT resource param) must fail
+    let cross_redeem = app
+        .post("http://beta-brain.example.com/oauth/token")
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "grant_type": "authorization_code",
+            "code": code_a,
+            "redirect_uri": redirect_uri,
+            "client_id": cid_alpha,
+            "client_secret": sec_alpha,
+            "code_verifier": verifier_a
+        }))
+        .await;
+    cross_redeem.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(cross_redeem.json()["error"], "invalid_target");
+
+    // Redeeming alpha's code on alpha-brain succeeds and binds to alpha
+    let redeem_a = app
+        .post("http://alpha-brain.example.com/oauth/token")
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "grant_type": "authorization_code",
+            "code": code_a,
+            "redirect_uri": redirect_uri,
+            "client_id": cid_alpha,
+            "client_secret": sec_alpha,
+            "code_verifier": verifier_a,
+            "resource": "https://alpha-brain.example.com/api/mcp"
+        }))
+        .await;
+    redeem_a.assert_ok();
+    let refresh_a = redeem_a.json()["refresh_token"].as_str().unwrap().to_string();
+
+    // Refreshing alpha's token on beta-brain (even WITHOUT resource param) must fail
+    let cross_refresh = app
+        .post("http://beta-brain.example.com/oauth/token")
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_a,
+            "client_id": cid_alpha,
+            "client_secret": sec_alpha
+        }))
+        .await;
+    cross_refresh.assert_status(StatusCode::BAD_REQUEST);
+    assert_eq!(cross_refresh.json()["error"], "invalid_target");
+
+    // Approve & redeem beta on beta-brain
+    let approve_b = app
+        .post("http://beta-brain.example.com/oauth/authorize")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "client_id": cid_beta,
+            "redirect_uri": redirect_uri,
+            "decision": "approve",
+            "scope": "mcp",
+            "code_challenge": challenge_b,
+            "code_challenge_method": "S256"
+        }))
+        .await;
+    approve_b.assert_status(StatusCode::FOUND);
+    let code_b = approve_b
+        .header("location")
+        .unwrap()
+        .split("code=")
+        .nth(1)
+        .unwrap()
+        .split('&')
+        .next()
+        .unwrap()
+        .to_string();
+    let redeem_b = app
+        .post("http://beta-brain.example.com/oauth/token")
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "grant_type": "authorization_code",
+            "code": code_b,
+            "redirect_uri": redirect_uri,
+            "client_id": cid_beta,
+            "client_secret": sec_beta,
+            "code_verifier": verifier_b
+        }))
+        .await;
+    redeem_b.assert_ok();
+    let access_b = redeem_b.json()["access_token"].as_str().unwrap().to_string();
+    let search_b = app
+        .post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&access_b)
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 9,
+            "method": "tools/call",
+            "params": { "name": "simple_search", "arguments": { "query": "BETA_ONLY_TOKEN" } }
+        }))
+        .await;
+    search_b.assert_ok();
+    assert!(search_b.text().contains("Beta Secret"));
+
+    // 7. Dynamically created 3rd vault works immediately with zero restart, plus custom_host override validation
+    let create_gamma = app
+        .post("http://brain.example.com/vaults")
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "name": "Gamma Lab",
+            "slug": "gamma",
+            "kind": "freelance",
+            "is_default": false,
+            "notify_telegram": false
+        }))
+        .await;
+    create_gamma.assert_redirect();
+
+    let gamma_prm = app
+        .get("http://gamma-brain.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await;
+    gamma_prm.assert_ok();
+    assert_eq!(gamma_prm.json()["resource"], "https://gamma-brain.example.com/api/mcp");
+
+    let gamma = VaultRecord::find_by_slug("gamma").await?.unwrap();
+    // Duplicate/primary/invalid custom_host rejected (422)
+    app.put(format!("http://brain.example.com/vaults/{}", gamma.id))
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .header("accept", "application/json")
+        .json(json!({
+            "name": "Gamma Lab",
+            "is_default": false,
+            "notify_telegram": false,
+            "custom_host": "brain.example.com"
+        }))
+        .await
+        .assert_unprocessable();
+
+    // Valid custom_host works immediately
+    app.put(format!("http://brain.example.com/vaults/{}", gamma.id))
+        .acting_as(&user)
+        .header("x-forwarded-proto", "https")
+        .form(json!({
+            "name": "Gamma Lab",
+            "is_default": false,
+            "notify_telegram": false,
+            "custom_host": "gamma-custom.example.com"
+        }))
+        .await
+        .assert_redirect();
+
+    let custom_prm = app
+        .get("http://gamma-custom.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await;
+    custom_prm.assert_ok();
+    assert_eq!(
+        custom_prm.json()["resource"],
+        "https://gamma-custom.example.com/api/mcp"
+    );
+
     Ok(())
 }

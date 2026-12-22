@@ -241,7 +241,7 @@ second-brain-app/
 | Tabel | Kolom utama | Fungsi |
 |---|---|---|
 | `users` | dari starter | akun tunggal |
-| `vaults` | `user_id`, `slug` (unique), `name`, `root_path` (unique, relatif ke `VAULTS_ROOT`), `kind`, `is_default`, `notify_telegram`, `settings`, `archived_at` | registry multi-vault |
+| `vaults` | `user_id`, `slug` (unique), `name`, `root_path` (unique, relatif ke `VAULTS_ROOT`), `kind`, `is_default`, `notify_telegram`, `settings` (termasuk opsional `host` override, lihat [ADR-007](adr/ADR-007-vault-host-subdomains.md)), `archived_at` | registry multi-vault |
 | `api_tokens` | `user_id`, `name`, `token_hash` (sha256), `abilities` (json: `mcp`, `capture`, `harvest`), `last_used_at` | bearer token, bisa dicabut per token |
 | `api_token_vaults` | `api_token_id`, `vault_id`, `abilities` (nullable subset) | grant eksplisit token ke vault (fail closed) |
 | `notes` | `vault_id`, `path` (`unique(vault_id, path)`), `title`, `folder`, `frontmatter` (jsonb), `tags` (json), `content_hash`, `modified_at`, `indexed_at` | cermin metadata setiap file `.md` per vault |

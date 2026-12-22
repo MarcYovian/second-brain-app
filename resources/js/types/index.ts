@@ -10,6 +10,8 @@ export interface VaultSummary {
     kind: string;
     is_default: boolean;
     notify_telegram: boolean;
+    custom_host?: string | null;
+    subdomain_mcp_url?: string | null;
     archived_at?: string | null;
 }
 
@@ -278,6 +280,7 @@ export interface OAuthAuthorizeProps {
 export interface IntegrationsIndexProps {
     app_url: string;
     mcp_endpoint: string;
+    subdomain_mcp_endpoint?: string | null;
     capture_endpoint: string;
     web_clip_endpoint: string;
     daily_harvest_endpoint?: string;
@@ -314,10 +317,12 @@ export interface ApiTokensIndexProps {
 export interface VaultsIndexProps {
     vaults?: VaultSummary[];
     archived_vaults?: VaultSummary[];
+    vault_host_suffix?: string | null;
 }
 
 export interface VaultsCreateProps {
     app_url?: string;
+    vault_host_suffix?: string | null;
 }
 
 export type AutomationTrigger = 'schedule' | 'manual';

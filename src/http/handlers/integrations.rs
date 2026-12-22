@@ -6,10 +6,10 @@ use laravel::time::Timestamp;
 use laravel::url;
 use serde::Serialize;
 
-use crate::config::OAuthConfig;
+use crate::config::{OAuthConfig, VaultConfig};
 use crate::mcp::tools::list_schemas;
-use crate::models::{OAuthClient, User};
-use crate::vault::VaultContext;
+use crate::models::{OAuthClient, User, VaultRecord};
+use crate::vault::{VaultContext, vault_subdomain_mcp_url};
 
 #[derive(Serialize)]
 struct IntegrationToolItem {
@@ -33,10 +33,14 @@ pub async fn index(
     Authenticated(user): Authenticated<User>,
     Extension(ctx): Extension<VaultContext>,
     oauth_config: Section<OAuthConfig>,
+    vault_config: Section<VaultConfig>,
 ) -> laravel::Result<Page> {
     let slug = ctx.slug();
     let app_url = url::to("/").trim_end_matches('/').to_string();
     let mcp_endpoint = url::to(&format!("/api/v/{slug}/mcp"));
+    let subdomain_mcp_endpoint = VaultRecord::find(ctx.id())
+        .await?
+        .and_then(|record| vault_subdomain_mcp_url(&record, &vault_config, &app_url));
     let capture_endpoint = url::to(&format!("/api/v/{slug}/captures"));
     let web_clip_endpoint = url::to(&format!("/api/v/{slug}/web-clips"));
     let daily_harvest_endpoint = url::to(&format!("/api/v/{slug}/daily-harvests"));
@@ -82,6 +86,7 @@ pub async fn index(
         props! {
             app_url,
             mcp_endpoint,
+            subdomain_mcp_endpoint,
             capture_endpoint,
             web_clip_endpoint,
             daily_harvest_endpoint,

@@ -3,6 +3,7 @@ pub mod context;
 pub mod files;
 pub mod frontmatter;
 pub mod git;
+pub mod host;
 pub mod indexer;
 pub mod links;
 pub mod markdown;
@@ -21,6 +22,10 @@ pub use frontmatter::{
     ParsedNote, extract_tags, extract_title, frontmatter_to_json, parse_frontmatter, serialize_frontmatter,
 };
 pub use git::{GitIdentity, GitSyncResult, SyncLock, acquire_sync_lock, git_sync};
+pub use host::{
+    HostVaultMatch, normalize_host, normalized_host_suffix, primary_app_host, resolve_host_vault, validate_custom_host,
+    vault_subdomain_host, vault_subdomain_mcp_url,
+};
 pub use indexer::{IndexOutcome, IndexSummary, index_full_vault, index_single_note, remove_note};
 pub use links::{ExtractedLink, extract_links, resolve_link_target};
 pub use markdown::{HeadingSection, extract_sections, find_block_ref_line};

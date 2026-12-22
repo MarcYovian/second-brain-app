@@ -8,7 +8,10 @@ use serde_json::json;
 use crate::config::VaultConfig;
 use crate::models::{User, VaultRecord, validate_relative_root_path};
 use crate::vault::provision::ensure_no_nested_vault;
-use crate::vault::{ProvisionVaultRequest, provision_vault, validate_kind, validate_slug};
+use crate::vault::{
+    ProvisionVaultRequest, primary_app_host, provision_vault, validate_custom_host, validate_kind, validate_slug,
+    vault_subdomain_mcp_url,
+};
 
 /// Create and scaffold a new vault under VAULTS_ROOT and build its initial index.
 #[command("vault:create")]
@@ -28,6 +31,9 @@ pub async fn vault_create(
     /// Enable Telegram daily reminders for this vault.
     #[arg(long)]
     notify_telegram: bool,
+    /// Optional explicit MCP hostname override stored in settings.host (e.g. work.example.com).
+    #[arg(long)]
+    host: Option<String>,
     /// Email of the owning user (defaults to the earliest user if omitted).
     #[arg(long)]
     email: Option<String>,
@@ -37,11 +43,16 @@ pub async fn vault_create(
         return Ok(1);
     };
 
+    let clean_host = match validate_cli_custom_host(host.as_deref(), console).await? {
+        Ok(h) => h,
+        Err(code) => return Ok(code),
+    };
+
     let has_active = has_active_vault(user.id).await?;
     let effective_default = is_default || !has_active;
     let vault_config = laravel::config().section::<VaultConfig>().clone();
 
-    let record = match provision_vault(
+    let mut record = match provision_vault(
         ProvisionVaultRequest {
             user_id: user.id,
             name: &name,
@@ -61,7 +72,22 @@ pub async fn vault_create(
         }
     };
 
+    if let Some(custom_host) = clean_host {
+        let mut settings = match record.settings.clone() {
+            serde_json::Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        settings.insert("host".to_string(), serde_json::Value::String(custom_host));
+        update!(record {
+            settings: serde_json::Value::Object(settings),
+        })
+        .await?;
+    }
+
     console.line(format!("MCP endpoint: /api/v/{}/mcp", record.slug));
+    if let Some(sub_url) = vault_subdomain_mcp_url(&record, &vault_config, &laravel::config().app.url) {
+        console.line(format!("Subdomain MCP endpoint: {sub_url}"));
+    }
     console.success(format!(
         "Created vault `{}` (id={}, slug={}, root_path={}, default={}).",
         record.name, record.id, record.slug, record.root_path, record.is_default
@@ -91,6 +117,9 @@ pub async fn vault_adopt(
     /// Enable Telegram daily reminders for this vault.
     #[arg(long)]
     notify_telegram: bool,
+    /// Optional explicit MCP hostname override stored in settings.host (e.g. work.example.com).
+    #[arg(long)]
+    host: Option<String>,
     /// Email of the owning user (defaults to the earliest user if omitted).
     #[arg(long)]
     email: Option<String>,
@@ -98,6 +127,11 @@ pub async fn vault_adopt(
 ) -> laravel::Result<u8> {
     let Some(user) = resolve_owner(email.as_deref(), console).await? else {
         return Ok(1);
+    };
+
+    let clean_host = match validate_cli_custom_host(host.as_deref(), console).await? {
+        Ok(h) => h,
+        Err(code) => return Ok(code),
     };
 
     let clean_slug = match validate_slug(&slug) {
@@ -207,6 +241,11 @@ pub async fn vault_adopt(
                 .await?;
         }
 
+        let settings_val = match clean_host.as_deref() {
+            Some(h) => json!({ "host": h }),
+            None => json!({}),
+        };
+
         create!(VaultRecord {
             user_id,
             slug: &clean_slug,
@@ -215,7 +254,7 @@ pub async fn vault_adopt(
             kind: clean_kind,
             is_default: effective_default,
             notify_telegram,
-            settings: json!({}),
+            settings: settings_val,
         })
         .await
     })
@@ -231,6 +270,36 @@ pub async fn vault_adopt(
     ));
 
     Ok(0)
+}
+
+async fn validate_cli_custom_host(
+    raw: Option<&str>,
+    console: &mut Console,
+) -> laravel::Result<Result<Option<String>, u8>> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Ok(None));
+    };
+
+    let clean = match validate_custom_host(trimmed, primary_app_host().as_deref()) {
+        Ok(h) => h,
+        Err(err) => {
+            console.error(err.to_string());
+            return Ok(Err(1));
+        }
+    };
+
+    let active = VaultRecord::list_active().await?;
+    if active
+        .iter()
+        .any(|v| v.custom_host().as_deref() == Some(clean.as_str()))
+    {
+        console.error(format!(
+            "Custom host `{clean}` is already assigned to another active vault."
+        ));
+        return Ok(Err(1));
+    }
+
+    Ok(Ok(Some(clean)))
 }
 
 /// List all vaults in a table.
