@@ -112,23 +112,24 @@ jobs:
                   git checkout main
                   git pull --ff-only origin main
 
-                  echo "[2/6] Pulling GHCR image: ${APP_IMAGE}..."
+                  echo "[2/6] Recording current image and pulling GHCR image: ${APP_IMAGE}..."
+                  PREV_IMAGE="$(docker inspect -f '{{.Config.Image}}' second_brain_app 2>/dev/null || true)"
                   export APP_IMAGE
                   docker compose -f docker-compose.yml -f docker-compose.prod.yml pull app queue scheduler watcher
 
                   echo "[3/6] Ensuring Postgres is up and healthy..."
-                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d postgres
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --wait postgres
 
                   echo "[4/6] Running database migrations..."
-                  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T app /app/second-brain-app migrate --force </dev/null
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T --no-deps app /app/second-brain-app migrate --force </dev/null
 
                   if [ "${RUN_VAULT_INDEX}" = "true" ]; then
                       echo "[4b/6] Re-indexing vault..."
-                      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T app /app/second-brain-app vault:index --force </dev/null
+                      docker compose -f docker-compose.yml -f docker-compose.prod.yml run --rm -T --no-deps app /app/second-brain-app vault:index --force </dev/null
                   fi
 
                   echo "[5/6] Starting application & workers..."
-                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --remove-orphans app queue scheduler watcher
+                  docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps --remove-orphans app queue scheduler watcher
 
                   echo "[6/6] Verifying health endpoint..."
                   APP_PORT="$(awk -F= '/^APP_PORT=/{print $2}' .env 2>/dev/null | tr -d "\"'\r" || true)"
@@ -144,6 +145,10 @@ jobs:
                   done
 
                   echo "[FAIL] Health probe failed after 30s" >&2
+                  if [ -n "${PREV_IMAGE}" ]; then
+                      echo "[INFO] Previous image was: ${PREV_IMAGE}" >&2
+                      echo "[INFO] Rollback (if migration is compatible): APP_IMAGE='${PREV_IMAGE}' docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --no-deps app queue scheduler watcher" >&2
+                  fi
                   docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
                   docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail=50 app
                   exit 1
