@@ -11,7 +11,7 @@ COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 ARG ORT_VERSION=1.32.0
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates curl git openssh-client pkg-config libssl-dev \
+    ca-certificates clang curl git lld openssh-client pkg-config libssl-dev \
     && rm -rf /var/lib/apt/lists/* \
     && rustup component add rustfmt clippy \
     && curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" -o /tmp/onnxruntime.tgz \
@@ -20,20 +20,53 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /tmp/onnxruntime.tgz "/tmp/onnxruntime-linux-x64-${ORT_VERSION}" \
     && ldconfig
 
-ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so
+ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
+    CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 
 WORKDIR /app
 EXPOSE 8000
 
-# ---- Production builder ----
-FROM dev AS builder
+# ---- Frontend production builder ----
+FROM node:22-slim AS frontend-builder
 
+WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
+COPY resources ./resources
+COPY public ./public
+COPY tsconfig.json vite.config.ts ./
+RUN npm run build
 
-COPY . .
-ENV CARGO_BUILD_JOBS=2
-RUN npm run build && cargo build --release
+# ---- Rust dependency caching via cargo-chef ----
+FROM dev AS chef
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo install cargo-chef --locked
+
+FROM chef AS planner
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src ./src
+RUN cargo chef prepare --recipe-path recipe.json
+
+FROM chef AS cacher
+ARG CARGO_BUILD_JOBS
+COPY --from=planner /app/recipe.json recipe.json
+RUN mkdir -p database/migrations database/schema
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo chef cook --release ${CARGO_BUILD_JOBS:+--jobs "$CARGO_BUILD_JOBS"} --recipe-path recipe.json
+
+# ---- Production Rust builder ----
+FROM cacher AS builder
+ARG CARGO_BUILD_JOBS
+COPY Cargo.toml Cargo.lock build.rs ./
+COPY src ./src
+COPY database ./database
+COPY resources/vault-template ./resources/vault-template
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/usr/local/cargo/git \
+    cargo build --release --bin second-brain-app ${CARGO_BUILD_JOBS:+--jobs "$CARGO_BUILD_JOBS"}
 
 # ---- Production runtime ----
 FROM debian:trixie-slim AS prod
@@ -47,8 +80,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 WORKDIR /app
 
 COPY --from=builder --chown=appuser:appuser /app/target/release/second-brain-app /app/second-brain-app
-COPY --from=builder --chown=appuser:appuser /app/public /app/public
-COPY --from=builder --chown=appuser:appuser /app/resources /app/resources
+COPY --from=frontend-builder --chown=appuser:appuser /app/public /app/public
+COPY --chown=appuser:appuser resources /app/resources
 RUN mkdir -p /app/storage/app /app/storage/logs /fastembed_cache \
     && chown -R appuser:appuser /app/storage /fastembed_cache
 
