@@ -54,16 +54,66 @@ pub fn normalize_host(raw: &str) -> Option<String> {
     if clean.is_empty() { None } else { Some(clean) }
 }
 
-/// Extract the normalized hostname from `APP_URL`.
-pub fn primary_app_host() -> Option<String> {
-    let app_cfg = laravel::config();
-    let app_url = app_cfg.app.url.trim();
+/// Extract the normalized hostname from an application URL string.
+pub fn extract_host_from_url(app_url: &str) -> Option<String> {
+    let app_url = app_url.trim();
     let without_scheme = app_url
         .strip_prefix("https://")
         .or_else(|| app_url.strip_prefix("http://"))
         .unwrap_or(app_url);
     let authority = without_scheme.split(['/', '?', '#']).next().unwrap_or_default();
     normalize_host(authority)
+}
+
+/// Extract the normalized hostname from `APP_URL`.
+pub fn primary_app_host() -> Option<String> {
+    extract_host_from_url(&laravel::config().app.url)
+}
+
+fn is_valid_parent_zone(zone: &str) -> bool {
+    if zone.len() > 253 || !zone.contains('.') || zone.parse::<IpAddr>().is_ok() {
+        return false;
+    }
+
+    zone.split('.').all(|label| {
+        let bytes = label.as_bytes();
+        !bytes.is_empty()
+            && bytes.len() <= 63
+            && bytes[0] != b'-'
+            && bytes[bytes.len() - 1] != b'-'
+            && bytes
+                .iter()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+    })
+}
+
+/// Build the `TrustHosts` allowlist needed for `VAULT_HOST_SUFFIX` routing in production.
+///
+/// Returns `None` when `VAULT_HOST_SUFFIX` is empty or its parent zone is invalid, leaving
+/// Laravel's default `TrustHosts` behavior unchanged.
+#[must_use]
+pub fn vault_trusted_hosts(app_url: &str, vault_config: &VaultConfig) -> Option<Vec<String>> {
+    let suffix = normalized_host_suffix(vault_config)?;
+    let (_, parent_zone) = suffix.split_once('.')?;
+    if !is_valid_parent_zone(parent_zone) {
+        return None;
+    }
+
+    let mut hosts = Vec::with_capacity(3);
+    if let Some(app_host) = extract_host_from_url(app_url) {
+        hosts.push(app_host.clone());
+        let app_wildcard = format!("*.{app_host}");
+        if !hosts.contains(&app_wildcard) {
+            hosts.push(app_wildcard);
+        }
+    }
+
+    let parent_wildcard = format!("*.{parent_zone}");
+    if !hosts.contains(&parent_wildcard) {
+        hosts.push(parent_wildcard);
+    }
+
+    if hosts.is_empty() { None } else { Some(hosts) }
 }
 
 /// Extract the normalized hostname suffix from `VaultConfig`.

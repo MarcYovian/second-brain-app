@@ -8,10 +8,11 @@ use app::jobs::{GenerateWeeklyReview, IndexNote, RebuildIndex, RemoveNote, Synth
 use app::models::{
     ApiToken, ApiTokenVault, AutomationRun, AutomationTrigger, McpAuditLog, Note, OAuthClient, User, VaultRecord,
 };
+use app::services::Embedder;
 use app::vault::{
     ComplexFilter, PeriodType, ProvisionVaultRequest, RESERVED_SLUGS, complex_search, derive_slug, hybrid_search,
     index_full_vault, index_single_note, normalize_host, periodic_note_path, provision_vault, remove_note, scope,
-    search_by_tag, simple_search, validate_custom_host, validate_slug,
+    search_by_tag, simple_search, validate_custom_host, validate_slug, vault_trusted_hosts,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -2111,6 +2112,237 @@ async fn host_subdomain_routing_oauth_isolation_and_dynamic_vaults(app: Applicat
         custom_prm.json()["resource"],
         "https://gamma-custom.example.com/api/mcp"
     );
+
+    Ok(())
+}
+
+fn production_test_database_url() -> String {
+    let base = std::env::var("DATABASE_URL")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| {
+            [".env.testing", ".env"].into_iter().find_map(|file| {
+                let path = format!("{}/{file}", env!("CARGO_MANIFEST_DIR"));
+                std::fs::read_to_string(path).ok().and_then(|content| {
+                    content.lines().find_map(|line| {
+                        let trimmed = line.trim();
+                        if trimmed.starts_with('#') {
+                            return None;
+                        }
+                        trimmed
+                            .strip_prefix("DATABASE_URL=")
+                            .map(|v| v.trim().trim_matches('"').trim_matches('\'').to_string())
+                            .filter(|v| !v.is_empty())
+                    })
+                })
+            })
+        })
+        .expect("DATABASE_URL must be configured for production TrustHosts test");
+
+    let (before_query, query) = match base.split_once('?') {
+        Some((b, q)) => (b, Some(q)),
+        None => (base.as_str(), None),
+    };
+    let (prefix, db_name) = before_query
+        .rsplit_once('/')
+        .expect("DATABASE_URL must include a database name");
+    assert!(!db_name.is_empty(), "DATABASE_URL database name must not be empty");
+    let derived_db = format!("{db_name}_prod_trust_hosts_test");
+    assert!(
+        derived_db.ends_with("_prod_trust_hosts_test"),
+        "refusing to migrate unexpected database"
+    );
+
+    match query {
+        Some(q) => format!("{prefix}/{derived_db}?{q}"),
+        None => format!("{prefix}/{derived_db}"),
+    }
+}
+
+fn production_subdomain_vault_app() -> Application {
+    let dir = TempDir::new().expect("create temp vault");
+    let root = dir.keep();
+    let db_url = production_test_database_url();
+    app::configure()
+        .for_testing(env!("CARGO_MANIFEST_DIR"))
+        .with_envs([
+            ("APP_ENV", "production"),
+            ("APP_DEBUG", "false"),
+            ("APP_URL", "https://brain.example.com"),
+            ("BCRYPT_ROUNDS", "4"),
+            ("VAULT_HOST_SUFFIX", "-brain.example.com"),
+            ("BROADCAST_CONNECTION", "discard"),
+            ("CACHE_STORE", "memory"),
+            ("FEATURE_STORE", "memory"),
+            ("INERTIA_SSR", "false"),
+            ("MAIL_MAILER", "log"),
+            ("OTEL_SDK_DISABLED", "true"),
+            ("QUEUE_CONNECTION", "sync"),
+            ("SEARCH_ENGINE", "discard"),
+            ("SESSION_DRIVER", "memory"),
+            ("SMS_SENDER", "log"),
+            ("WORKFLOW_STORE", "memory"),
+        ])
+        .with_env("DATABASE_URL", &db_url)
+        .with_env("VAULTS_ROOT", root.to_string_lossy().as_ref())
+        .with_services(|app| {
+            app.instance(Embedder::fake());
+        })
+        .create()
+}
+
+fn vault_config_with_suffix(suffix: &str) -> VaultConfig {
+    VaultConfig {
+        host_suffix: suffix.to_string(),
+        ..laravel::config().section::<VaultConfig>().clone()
+    }
+}
+
+#[laravel::test(app = production_subdomain_vault_app)]
+async fn production_trust_hosts_allows_vault_subdomains_and_blocks_foreign_hosts(
+    app: Application,
+) -> laravel::Result<()> {
+    app.command("migrate:fresh --force").await.assert_successful();
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    // 1. Unit assertions on vault_trusted_hosts
+    assert_eq!(
+        vault_trusted_hosts("https://brain.example.com", &vault_config_with_suffix("")),
+        None
+    );
+    assert_eq!(
+        vault_trusted_hosts(
+            "https://brain.marcellinusyovian.com",
+            &vault_config_with_suffix("-brain.marcellinusyovian.com"),
+        ),
+        Some(vec![
+            "brain.marcellinusyovian.com".to_string(),
+            "*.brain.marcellinusyovian.com".to_string(),
+            "*.marcellinusyovian.com".to_string(),
+        ])
+    );
+    assert_eq!(
+        vault_trusted_hosts(
+            "https://brain.example.com",
+            &vault_config_with_suffix(".brain.example.com"),
+        ),
+        Some(vec!["brain.example.com".to_string(), "*.brain.example.com".to_string(),])
+    );
+    assert_eq!(
+        vault_trusted_hosts("https://brain.example.com", &vault_config_with_suffix("-brain.com")),
+        None
+    );
+
+    // 2. Provision two active vaults and vault-scoped MCP API tokens
+    let vault_alpha = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Alpha Space",
+            slug: Some("alpha"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    let vault_beta = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Beta Corp",
+            slug: Some("beta"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let (alpha_token, alpha_hash) = ApiToken::generate_token();
+    let tok_alpha = create!(ApiToken {
+        user_id: user.id,
+        name: "alpha-prod",
+        token_hash: &alpha_hash,
+        abilities: json!(["mcp"]),
+    })
+    .await?;
+    ApiTokenVault::grant(tok_alpha.id, vault_alpha.id, None).await?;
+
+    let (beta_token, beta_hash) = ApiToken::generate_token();
+    let tok_beta = create!(ApiToken {
+        user_id: user.id,
+        name: "beta-prod",
+        token_hash: &beta_hash,
+        abilities: json!(["mcp"]),
+    })
+    .await?;
+    ApiTokenVault::grant(tok_beta.id, vault_beta.id, None).await?;
+
+    // 3. HTTP assertions under APP_ENV=production
+    let alpha_prm = app
+        .get("http://alpha-brain.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await;
+    alpha_prm.assert_ok();
+    let alpha_prm_json: Value = alpha_prm.json();
+    assert_eq!(alpha_prm_json["resource"], "https://alpha-brain.example.com/api/mcp");
+    assert_eq!(
+        alpha_prm_json["authorization_servers"],
+        json!(["https://alpha-brain.example.com"])
+    );
+
+    let alpha_root = app
+        .get("http://alpha-brain.example.com/")
+        .header("x-forwarded-proto", "https")
+        .await;
+    alpha_root.assert_status(StatusCode::FOUND);
+    assert_eq!(
+        alpha_root.header("location"),
+        Some("https://brain.example.com/v/alpha/dashboard")
+    );
+
+    app.get("http://brain.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+
+    app.get("http://ghost-brain.example.com/.well-known/oauth-protected-resource")
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+
+    app.get("http://random-check.example.com/login")
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_not_found();
+
+    app.get("http://evil.other-domain.test/login")
+        .header("x-forwarded-proto", "https")
+        .await
+        .assert_bad_request();
+
+    app.post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&alpha_token)
+        .json(json!({ "jsonrpc": "2.0", "id": 1, "method": "ping" }))
+        .await
+        .assert_not_found();
+
+    let beta_init = app
+        .post("http://beta-brain.example.com/api/mcp")
+        .header("x-forwarded-proto", "https")
+        .token(&beta_token)
+        .json(
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "initialize", "params": { "protocolVersion": "2025-03-26" } }),
+        )
+        .await;
+    beta_init.assert_ok();
+    assert_eq!(beta_init.json()["result"]["serverInfo"]["name"], "second-brain:beta");
+
+    let up = app.get("http://127.0.0.1:8000/up").await;
+    up.assert_ok();
 
     Ok(())
 }
