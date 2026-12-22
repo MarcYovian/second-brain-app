@@ -11,8 +11,11 @@ use laravel::prelude::*;
 pub use handle_inertia_requests::HandleInertiaRequests;
 pub use internal_embedder_secret::InternalEmbedderSecret;
 pub use mcp_www_authenticate::McpWwwAuthenticate;
-pub use resolve_vault::{ResolveVault, ResolvedVaultInfo, throttle_vault_harvest, throttle_vault_mcp};
-pub(crate) use resolve_vault::{is_valid_slug_param, resolve_single_grant_or_400};
+pub(crate) use resolve_vault::is_valid_slug_param;
+pub use resolve_vault::{
+    RejectUnknownVaultHost, ResolveHostOrLegacyVault, ResolveVault, ResolvedVaultInfo, RestrictWebToPrimaryHost,
+    throttle_vault_harvest, throttle_vault_mcp,
+};
 pub use telegram_secret::TelegramSecret;
 pub use token_ability::{RequireAbility, RequireCaptureAbility, RequireHarvestAbility, RequireMcpAbility};
 

@@ -7,7 +7,7 @@ use serde_json::json;
 use crate::config::VaultConfig;
 use crate::http::guards::{RESOLVED_VAULT_CONTEXT_KEY, current_api_token_abilities, current_api_token_id};
 use crate::models::{ApiTokenVault, User, VaultRecord};
-use crate::vault::VaultContext;
+use crate::vault::{HostVaultMatch, VaultContext, resolve_host_vault};
 
 /// Request-scoped vault metadata stored in `laravel::context` hidden storage by [`ResolveVault`].
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,58 +34,157 @@ impl Middleware for ResolveVault {
             return Err(laravel::abort(404));
         }
 
+        let app_cfg = laravel::config();
+        let vault_config = app_cfg.section::<VaultConfig>();
+        match resolve_host_vault(&request.host(), vault_config).await? {
+            HostVaultMatch::UnknownVaultHost => return Err(laravel::abort(404)),
+            HostVaultMatch::Matched(host_vault) if host_vault.slug != raw_slug => {
+                return Err(laravel::abort(404));
+            }
+            HostVaultMatch::Matched(_) | HostVaultMatch::PrimaryHost => {}
+        }
+
         let Some(vault_record) = VaultRecord::find_by_slug(raw_slug).await? else {
             return Err(laravel::abort(404));
         };
 
-        let abilities =
-            if let (Some(token_id), Some(token_abilities)) = (current_api_token_id(), current_api_token_abilities()) {
-                if let Some(user) = request.user::<User>().await?
-                    && vault_record.user_id != user.id
-                {
-                    return Err(laravel::abort(404));
-                }
-
-                let Some(grant) = ApiTokenVault::query()
-                    .filter(ApiTokenVault::api_token_id.eq(token_id) & ApiTokenVault::vault_id.eq(vault_record.id))
-                    .first()
-                    .await?
-                else {
-                    // Return 404 rather than 403 to prevent vault slug enumeration.
-                    return Err(laravel::abort(404));
-                };
-
-                json_abilities_to_vec(&grant.abilities.unwrap_or(token_abilities))
-            } else if let Some(user) = request.user::<User>().await? {
-                if vault_record.user_id != user.id {
-                    return Err(laravel::abort(404));
-                }
-                vec!["*".to_string()]
-            } else {
-                return Err(laravel::abort(401));
-            };
-
-        let app_cfg = laravel::config();
-        let vault_config = app_cfg.section::<VaultConfig>();
-        let ctx = VaultContext::from_record(&vault_record, abilities.clone(), vault_config).map_err(|err| {
-            tracing::error!(vault_slug = %vault_record.slug, error = %err, "Failed to open vault filesystem");
-            laravel::Error::from(err)
-        })?;
-
-        request.extensions_mut().insert(ctx.clone());
-        laravel::context::add_hidden(
-            RESOLVED_VAULT_CONTEXT_KEY,
-            ResolvedVaultInfo {
-                id: vault_record.id,
-                slug: vault_record.slug,
-                name: vault_record.name,
-                kind: vault_record.kind,
-                abilities,
-            },
-        );
+        let abilities = authorize_vault_record(&request, &vault_record).await?;
+        let _ctx = open_and_store_vault_context(&mut request, vault_record, abilities, vault_config)?;
 
         Ok(next.run(request).await)
     }
+}
+
+/// Resolve vault from the incoming `Host` header (`settings.host` / `VAULT_HOST_SUFFIX`),
+/// or fall back to single-grant legacy resolution on the primary application host.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ResolveHostOrLegacyVault;
+
+impl Middleware for ResolveHostOrLegacyVault {
+    async fn handle(&self, mut request: Request, next: Next) -> laravel::Result<Response> {
+        laravel::context::forget_hidden(RESOLVED_VAULT_CONTEXT_KEY);
+
+        let app_cfg = laravel::config();
+        let vault_config = app_cfg.section::<VaultConfig>();
+        match resolve_host_vault(&request.host(), vault_config).await? {
+            HostVaultMatch::UnknownVaultHost => Err(laravel::abort(404)),
+            HostVaultMatch::Matched(vault_record) => {
+                let abilities = authorize_api_token_for_vault(&request, &vault_record).await?;
+                open_and_store_vault_context(&mut request, *vault_record, abilities, vault_config)?;
+                Ok(next.run(request).await)
+            }
+            HostVaultMatch::PrimaryHost => match resolve_single_grant_or_400(vault_config).await {
+                Ok(ctx) => {
+                    request.extensions_mut().insert(ctx);
+                    Ok(next.run(request).await)
+                }
+                Err(resp) => Ok(resp),
+            },
+        }
+    }
+}
+
+/// Fail closed with `404` for unknown wildcard subdomains (non-primary, non-vault hosts).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RejectUnknownVaultHost;
+
+impl Middleware for RejectUnknownVaultHost {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let app_cfg = laravel::config();
+        let vault_config = app_cfg.section::<VaultConfig>();
+        if matches!(
+            resolve_host_vault(&request.host(), vault_config).await?,
+            HostVaultMatch::UnknownVaultHost
+        ) {
+            return Err(laravel::abort(404));
+        }
+        Ok(next.run(request).await)
+    }
+}
+
+/// Keep Web UI routes exclusively on the primary host; on vault subdomains only `GET /` redirects.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct RestrictWebToPrimaryHost;
+
+impl Middleware for RestrictWebToPrimaryHost {
+    async fn handle(&self, request: Request, next: Next) -> laravel::Result<Response> {
+        let app_cfg = laravel::config();
+        let vault_config = app_cfg.section::<VaultConfig>();
+        match resolve_host_vault(&request.host(), vault_config).await? {
+            HostVaultMatch::UnknownVaultHost => Err(laravel::abort(404)),
+            HostVaultMatch::Matched(vault_record) => {
+                if request.method().as_str().eq_ignore_ascii_case("GET") && request.path() == "/" {
+                    let app_url = app_cfg.app.url.trim_end_matches('/');
+                    let target = format!("{app_url}/v/{}/dashboard", vault_record.slug);
+                    return Ok(Redirect::to(&target).into_response());
+                }
+                Err(laravel::abort(404))
+            }
+            HostVaultMatch::PrimaryHost => Ok(next.run(request).await),
+        }
+    }
+}
+
+async fn authorize_vault_record(request: &Request, vault_record: &VaultRecord) -> laravel::Result<Vec<String>> {
+    if current_api_token_id().is_some() && current_api_token_abilities().is_some() {
+        authorize_api_token_for_vault(request, vault_record).await
+    } else if let Some(user) = request.user::<User>().await? {
+        if vault_record.user_id != user.id {
+            return Err(laravel::abort(404));
+        }
+        Ok(vec!["*".to_string()])
+    } else {
+        Err(laravel::abort(401))
+    }
+}
+
+async fn authorize_api_token_for_vault(request: &Request, vault_record: &VaultRecord) -> laravel::Result<Vec<String>> {
+    let (Some(token_id), Some(token_abilities)) = (current_api_token_id(), current_api_token_abilities()) else {
+        return Err(laravel::abort(401));
+    };
+
+    if let Some(user) = request.user::<User>().await?
+        && vault_record.user_id != user.id
+    {
+        return Err(laravel::abort(404));
+    }
+
+    let Some(grant) = ApiTokenVault::query()
+        .filter(ApiTokenVault::api_token_id.eq(token_id) & ApiTokenVault::vault_id.eq(vault_record.id))
+        .first()
+        .await?
+    else {
+        // Return 404 rather than 403 to prevent vault slug enumeration.
+        return Err(laravel::abort(404));
+    };
+
+    Ok(json_abilities_to_vec(&grant.abilities.unwrap_or(token_abilities)))
+}
+
+fn open_and_store_vault_context(
+    request: &mut Request,
+    vault_record: VaultRecord,
+    abilities: Vec<String>,
+    vault_config: &VaultConfig,
+) -> laravel::Result<VaultContext> {
+    let ctx = VaultContext::from_record(&vault_record, abilities.clone(), vault_config).map_err(|err| {
+        tracing::error!(vault_slug = %vault_record.slug, error = %err, "Failed to open vault filesystem");
+        laravel::Error::from(err)
+    })?;
+
+    request.extensions_mut().insert(ctx.clone());
+    laravel::context::add_hidden(
+        RESOLVED_VAULT_CONTEXT_KEY,
+        ResolvedVaultInfo {
+            id: vault_record.id,
+            slug: vault_record.slug,
+            name: vault_record.name,
+            kind: vault_record.kind,
+            abilities,
+        },
+    );
+
+    Ok(ctx)
 }
 
 /// Legacy single-grant resolver for `/api/mcp` and `/api/v1/{captures,web-clips,daily-harvests}`.

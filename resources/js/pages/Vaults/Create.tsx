@@ -43,7 +43,7 @@ function sanitizeSlugInput(raw: string): string {
         .slice(0, 32);
 }
 
-export default function VaultsCreate({ app_url }: VaultsCreateProps) {
+export default function VaultsCreate({ app_url, vault_host_suffix }: VaultsCreateProps) {
     const [slugEdited, setSlugEdited] = useState(false);
 
     const { data, setData, post, processing, errors } = useForm<{
@@ -52,16 +52,26 @@ export default function VaultsCreate({ app_url }: VaultsCreateProps) {
         kind: VaultKind;
         is_default: boolean;
         notify_telegram: boolean;
+        custom_host: string;
     }>({
         name: '',
         slug: '',
         kind: 'personal',
         is_default: false,
         notify_telegram: false,
+        custom_host: '',
     });
 
     const baseAppUrl = (app_url ?? '').replace(/\/+$/, '');
+    const scheme = baseAppUrl.startsWith('http://') ? 'http' : 'https';
     const mcpPreview = `${baseAppUrl}/api/v/${data.slug || '<slug>'}/mcp`;
+    const trimmedCustomHost = data.custom_host.trim().toLowerCase();
+    const subdomainHostPreview = trimmedCustomHost
+        ? trimmedCustomHost
+        : vault_host_suffix
+          ? `${data.slug || '<slug>'}${vault_host_suffix}`
+          : null;
+    const subdomainMcpPreview = subdomainHostPreview ? `${scheme}://${subdomainHostPreview}/api/mcp` : null;
 
     function handleNameChange(nextName: string) {
         if (!slugEdited) {
@@ -178,14 +188,54 @@ export default function VaultsCreate({ app_url }: VaultsCreateProps) {
                         </div>
                     </div>
 
-                    <div className="rounded-xl border border-violet-500/25 bg-violet-500/5 p-3.5">
+                    <div className="space-y-2 rounded-xl border border-violet-500/25 bg-violet-500/5 p-3.5">
                         <div className="flex items-center gap-2 text-xs font-medium text-violet-700 dark:text-violet-300">
                             <Globe className="h-3.5 w-3.5" />
                             <span>Live MCP Endpoint Preview</span>
                         </div>
-                        <code className="mt-1.5 block overflow-x-auto font-mono text-xs text-zinc-800 dark:text-zinc-200">
-                            {mcpPreview}
-                        </code>
+                        <div className="space-y-1.5">
+                            {subdomainMcpPreview && (
+                                <div>
+                                    <span className="block text-[10px] font-medium tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
+                                        Subdomain MCP URL (Gemini Web / OAuth)
+                                    </span>
+                                    <code className="block overflow-x-auto font-mono text-xs text-zinc-800 dark:text-zinc-200">
+                                        {subdomainMcpPreview}
+                                    </code>
+                                </div>
+                            )}
+                            <div>
+                                <span className="block text-[10px] font-medium tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
+                                    Path MCP URL (CLI / IDE / Bearer Token)
+                                </span>
+                                <code className="block overflow-x-auto font-mono text-xs text-zinc-800 dark:text-zinc-200">
+                                    {mcpPreview}
+                                </code>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div>
+                        <label
+                            htmlFor="vault-custom-host"
+                            className="mb-1 block text-xs font-medium text-zinc-700 dark:text-zinc-300"
+                        >
+                            Custom MCP Hostname (optional)
+                        </label>
+                        <input
+                            id="vault-custom-host"
+                            type="text"
+                            value={data.custom_host}
+                            onChange={(event) => setData('custom_host', event.target.value)}
+                            placeholder={
+                                vault_host_suffix ? `Leave blank for <slug>${vault_host_suffix}` : 'work.example.com'
+                            }
+                            className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-sm text-zinc-900 outline-none focus:border-violet-500 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-100"
+                        />
+                        <p className="mt-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+                            Bare domain only (no https://, port, or path). Overrides VAULT_HOST_SUFFIX for this vault.
+                        </p>
+                        {errors.custom_host && <p className="mt-1 text-xs text-rose-500">{errors.custom_host}</p>}
                     </div>
 
                     <div>

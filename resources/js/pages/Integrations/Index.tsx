@@ -55,6 +55,7 @@ function isCreatedOAuthClient(value: unknown): value is CreatedOAuthClient {
 export default function IntegrationsIndex({
     app_url,
     mcp_endpoint,
+    subdomain_mcp_endpoint,
     capture_endpoint,
     web_clip_endpoint,
     daily_harvest_endpoint,
@@ -155,6 +156,15 @@ export default function IntegrationsIndex({
     );
 
     const endpoints = [
+        ...(subdomain_mcp_endpoint
+            ? [
+                  {
+                      name: 'Gemini Web / Subdomain MCP Endpoint',
+                      url: subdomain_mcp_endpoint,
+                      auth: 'OAuth 2.1 + PKCE (unique origin per vault) or Bearer token',
+                  },
+              ]
+            : []),
         {
             name: 'MCP Streamable HTTP',
             url: effectiveMcpEndpoint,

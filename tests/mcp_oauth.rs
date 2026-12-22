@@ -88,7 +88,7 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 ) -> laravel::Result<()> {
     let (_vault, _guard) = test_vault();
     let user = User::factory().create().await?;
-    let _ctx = app::testing::vault_context().await?;
+    let ctx = app::testing::vault_context().await?;
 
     // Unauthenticated POST /api/mcp returns 401 with RFC 9728 WWW-Authenticate header.
     let res = app
@@ -104,13 +104,14 @@ async fn mcp_returns_rfc9728_www_authenticate_challenge_and_well_known_metadata(
 
     // Token lacking `mcp` ability returns 403 with insufficient_scope WWW-Authenticate header.
     let (capture_only, capture_hash) = ApiToken::generate_token();
-    create!(ApiToken {
+    let capture_token = create!(ApiToken {
         user_id: user.id,
         name: "capture-only",
         token_hash: &capture_hash,
         abilities: json!(["capture"]),
     })
     .await?;
+    ApiTokenVault::grant(capture_token.id, ctx.id(), None).await?;
 
     let forbidden = app
         .post("/api/mcp")

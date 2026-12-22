@@ -251,3 +251,19 @@ Endpoint `POST /api/v/<slug>/mcp` (dan alias single-grant `POST /api/mcp`) mendu
    - **Client ID** dan **Rahasia klien** dari langkah 4
 6. Klik **Berikutnya**, login ke Second Brain jika diminta, lalu klik **Allow Access** pada halaman konfirmasi OAuth.
 7. Opsional: atur `OAUTH_ALLOW_DCR=true` di `.env` jika ingin mengizinkan Dynamic Client Registration (RFC 7591) untuk client yang membutuhkannya. Default-nya `false`.
+
+### Subdomain MCP per Vault (Gemini Web & Cloudflare Tunnel)
+
+Karena Gemini Web membatasi maksimal 1 custom MCP connector per origin/host, gunakan `VAULT_HOST_SUFFIX` (lihat [ADR-007](adr/ADR-007-vault-host-subdomains.md)) agar setiap vault memiliki origin unik (misalnya `https://<slug>-brain.example.com/api/mcp`) sementara Web UI tetap di `https://brain.example.com`:
+
+1. Set di `.env` server production:
+   ```ini
+   APP_URL=https://brain.example.com
+   VAULT_HOST_SUFFIX=-brain.example.com
+   ```
+   Recreate container `app`: `docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --force-recreate app`.
+2. Di Cloudflare Tunnel yang melayani `brain.example.com`, pilih salah satu:
+   - **Wildcard 1x setup (otomatis untuk semua vault baru):** tambah Public Hostname `*.example.com` di urutan paling bawah (setelah semua service spesifik lain) mengarah ke service `second-brain-app`, plus CNAME DNS `*` (proxied). Subdomain liar otomatis ditolak `404` oleh `RejectUnknownVaultHost`.
+   - **Eksplisit per vault:** tambah Public Hostname + CNAME proxied `<slug>-brain.example.com` untuk masing-masing vault aktif.
+3. Buat **OAuth Client terpisah per vault** di halaman `/integrations` (agar pencabutan akses satu vault tidak memutus vault lain), lalu hubungkan `https://<slug>-brain.example.com/api/mcp` di masing-masing konektor Gemini Web.
+4. Override hostname kustom per vault (opsional): gunakan `--host custom.example.com` pada `vault:create`/`vault:adopt` atau isi **Custom MCP Hostname** di `/vaults`.

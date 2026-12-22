@@ -1,5 +1,4 @@
 use laravel::axum::Extension;
-use laravel::config::Section;
 use laravel::http::StatusCode;
 use laravel::prelude::*;
 use laravel::time::civil::Date;
@@ -7,8 +6,6 @@ use laravel::validation::invalid;
 use serde_json::json;
 
 use crate::actions::daily_harvest::{self, HarvestInput, HarvestItem};
-use crate::config::VaultConfig;
-use crate::http::middleware::resolve_single_grant_or_400;
 use crate::vault::VaultContext;
 
 #[laravel::input]
@@ -38,24 +35,9 @@ pub async fn store_vault(
 }
 
 pub async fn store(
-    vault_config: Section<VaultConfig>,
+    Extension(ctx): Extension<VaultContext>,
     Valid(input): Valid<DailyHarvestRequest>,
 ) -> laravel::Result<Response> {
-    validate_harvest_date(&input)?;
-
-    let ctx = match resolve_single_grant_or_400(&vault_config).await {
-        Ok(ctx) => ctx,
-        Err(resp) => return Ok(resp),
-    };
-
-    if !ctx.has_ability("harvest") {
-        return Ok((
-            StatusCode::FORBIDDEN,
-            Json(json!({ "message": "Token lacks required ability: harvest" })),
-        )
-            .into_response());
-    }
-
     execute_daily_harvest(&ctx, input).await
 }
 
