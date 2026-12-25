@@ -26,10 +26,13 @@ services:
         container_name: second_brain_init_volumes_dev
         restart: 'no'
         user: '0:0'
+        environment:
+            DEV_UID: ${DEV_UID:-1000}
+            DEV_GID: ${DEV_GID:-1000}
         command: >
             sh -c '
               for d in /mnt/cargo_registry /mnt/cargo_git /mnt/target /mnt/node_modules /mnt/fastembed_cache; do
-                [ "$$(stat -c %u "$$d")" = "1000" ] || chown -R 1000:1000 "$$d";
+                [ "$$(stat -c %u:%g "$$d")" = "$$DEV_UID:$$DEV_GID" ] || chown -R "$$DEV_UID:$$DEV_GID" "$$d";
               done
             '
         volumes:
@@ -45,7 +48,7 @@ services:
             context: .
             target: dev
         container_name: second_brain_app_dev
-        user: '1000:1000'
+        user: '${DEV_UID:-1000}:${DEV_GID:-1000}'
         working_dir: /app
         env_file:
             - .env

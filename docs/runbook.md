@@ -214,16 +214,16 @@ Catatan: file Markdown di vault tetap sumber kebenaran. Jika hanya index pencari
 
 ---
 
-## 7. Alur CI/CD & Auto-Deploy (`development` -> `main`)
+## 7. Alur CI/CD & Auto-Deploy (`main` -> `production`)
 
 Repositori GitHub `MarcYovian/second-brain-app` menerapkan dua branch terproteksi:
 
-- **`development`**: seluruh perubahan/PR fitur masuk ke sini dulu. Wajib lewat Pull Request dan lolos 5 check CI (`Rust`, `Frontend`, `Python`, `Security`, `E2E`).
-- **`main`**: branch produksi. Hanya menerima Pull Request dari `development` (dijaga oleh job `PR Branch Guard`) dan wajib lolos 6 check CI sebelum merge.
+- **`main`** *(default branch)*: seluruh perubahan/PR fitur masuk ke sini dulu. Wajib lewat Pull Request dan lolos 5 check CI (`Rust`, `Frontend`, `Python`, `Security`, `E2E`).
+- **`production`**: branch produksi. Hanya menerima Pull Request dari `main` (dijaga oleh job `PR Branch Guard` dan `Docker Build Check`) dan wajib lolos 6 check CI sebelum merge.
 
-Setiap merge/push ke `main` otomatis menjalankan workflow `.github/workflows/deploy.yml`:
+Setiap merge/push ke `production` otomatis menjalankan workflow `.github/workflows/deploy.yml`:
 1. Build image Docker `prod` (`linux/amd64`) lalu push ke GHCR (`ghcr.io/marcyovian/second-brain-app:sha-<7>` dan `:latest`).
-2. Koneksi ke Tailscale homelab lalu deploy via SSH (`docker compose pull`, `migrate --force`, `up -d --no-build`, dan cek `/up`).
+2. Koneksi ke Tailscale homelab lalu deploy via SSH (`git checkout/merge production`, `docker compose pull`, `migrate --force`, `up -d --no-build`, dan cek `/up`).
 
 ### GitHub Environment Secrets (`production`)
 

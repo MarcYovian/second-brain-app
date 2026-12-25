@@ -2,9 +2,9 @@ name: CI
 
 on:
     push:
-        branches: [main, development]
+        branches: [main, production]
     pull_request:
-        branches: [main, development]
+        branches: [main, production]
 
 permissions:
     contents: read
@@ -18,14 +18,14 @@ jobs:
         name: PR Branch Guard
         runs-on: ubuntu-latest
         steps:
-            - name: Enforce PR promotion flow (development -> main)
+            - name: Enforce PR promotion flow (main -> production)
               run: |
-                  if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "main" ]; then
-                      if [ "${{ github.head_ref }}" != "development" ]; then
-                          echo "[FAIL] Direct PRs to main must originate from 'development' (got '${{ github.head_ref }}'). Open a PR to 'development' first." >&2
+                  if [ "${{ github.event_name }}" = "pull_request" ] && [ "${{ github.base_ref }}" = "production" ]; then
+                      if [ "${{ github.head_ref }}" != "main" ]; then
+                          echo "[FAIL] Direct PRs to production must originate from 'main' (got '${{ github.head_ref }}'). Open a PR to 'main' first." >&2
                           exit 1
                       fi
-                      echo "[OK] Promoting 'development' -> 'main'."
+                      echo "[OK] Promoting 'main' -> 'production'."
                   else
                       echo "[OK] PR/push check passed for ref '${{ github.ref_name }}'."
                   fi
@@ -372,7 +372,7 @@ jobs:
 
     docker-build:
         name: Docker Build Check
-        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        if: github.event_name == 'pull_request' && github.base_ref == 'production'
         runs-on: ubuntu-latest
         steps:
             - uses: actions/checkout@v4
