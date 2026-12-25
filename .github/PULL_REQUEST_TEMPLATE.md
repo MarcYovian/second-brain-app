@@ -2,8 +2,8 @@
 -
 
 ## Aturan Branching
-- [ ] PR dari branch fitur ditujukan ke `development` (bukan langsung ke `main`).
-- [ ] Jika ini PR promosi rilis ke `main`, branch asal adalah `development` dan semua check di `development` sudah hijau.
+- [ ] PR dari branch fitur ditujukan ke `main` (bukan langsung ke `production`).
+- [ ] Jika ini PR promosi rilis ke `production`, branch asal adalah `main` dan semua check di `main` sudah hijau.
 
 ## Checklist Verifikasi Lokal
 - [ ] Rust: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`

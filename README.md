@@ -43,9 +43,9 @@ For production deployment, SSH deploy key setup, Telegram webhooks, host harvest
 
 ## CI/CD Flow
 
-- Protected branches: `development` and `main` (PR required).
-- Feature work targets `development` (validated by 6 CI jobs: `PR Branch Guard`, `Rust`, `Frontend`, `Python`, `Security`, `E2E`).
-- Production releases are promoted via PR from `development` to `main`, automatically building and pushing `linux/amd64` images to GHCR and deploying to the homelab over Tailscale + SSH.
+- Protected branches: `main` (default/dev) and `production` (PR required).
+- Feature work targets `main` (validated by 5 CI jobs: `Rust`, `Frontend`, `Python`, `Security`, `E2E`).
+- Production releases are promoted via PR from `main` to `production` (guarded by `PR Branch Guard` + `Docker Build Check`), automatically building and pushing `linux/amd64` images to GHCR and deploying to the homelab over Tailscale + SSH.
 
 ## Documentation Index
 

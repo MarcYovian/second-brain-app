@@ -2,7 +2,7 @@ name: Deploy
 
 on:
     push:
-        branches: [main]
+        branches: [production]
     workflow_dispatch:
         inputs:
             run_vault_index:
@@ -107,10 +107,14 @@ jobs:
                   }
                   trap cleanup EXIT
 
-                  echo "[1/6] Syncing main branch (compose & config only)..."
-                  git fetch origin main
-                  git checkout main
-                  git pull --ff-only origin main
+                  echo "[1/6] Syncing production branch (compose & config only)..."
+                  git fetch origin production:refs/remotes/origin/production
+                  if git show-ref --verify --quiet refs/heads/production; then
+                      git checkout production
+                      git merge --ff-only origin/production
+                  else
+                      git checkout -b production origin/production
+                  fi
 
                   echo "[2/6] Recording current image and pulling GHCR image: ${APP_IMAGE}..."
                   PREV_IMAGE="$(docker inspect -f '{{.Config.Image}}' second_brain_app 2>/dev/null || true)"
