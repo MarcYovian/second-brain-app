@@ -5,6 +5,7 @@ bootstrap/ssr/
 .git/
 .github/
 .agents/
+.specify/
 .ssh/
 .env
 .env.*
