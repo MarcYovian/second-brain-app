@@ -10,8 +10,13 @@ COPY --from=node-runtime /usr/local/lib/node_modules /usr/local/lib/node_modules
 
 ARG ORT_VERSION=1.32.0
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=secret,id=extra_ca_cert,target=/run/secrets/extra_ca_cert,required=false \
+    apt-get update && apt-get install -y --no-install-recommends \
     ca-certificates clang curl git lld openssh-client pkg-config libssl-dev \
+    && if [ -s /run/secrets/extra_ca_cert ]; then \
+        cp /run/secrets/extra_ca_cert /usr/local/share/ca-certificates/extra-host-ca.crt \
+        && update-ca-certificates; \
+    fi \
     && rm -rf /var/lib/apt/lists/* \
     && rustup component add rustfmt clippy \
     && curl -fsSL "https://github.com/microsoft/onnxruntime/releases/download/v${ORT_VERSION}/onnxruntime-linux-x64-${ORT_VERSION}.tgz" -o /tmp/onnxruntime.tgz \
@@ -21,6 +26,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && ldconfig
 
 ENV ORT_DYLIB_PATH=/usr/local/lib/libonnxruntime.so \
+    NODE_EXTRA_CA_CERTS=/etc/ssl/certs/ca-certificates.crt \
+    SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang \
     CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS="-C link-arg=-fuse-ld=lld"
 
