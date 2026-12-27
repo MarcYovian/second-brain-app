@@ -1,5 +1,6 @@
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import {
+    Activity,
     AlertTriangle,
     Check,
     Copy,
@@ -64,6 +65,7 @@ export default function IntegrationsIndex({
     oauth_allow_dcr,
     oauth_clients,
     tools,
+    audit_summary,
 }: IntegrationsIndexProps) {
     const page = usePage<SharedProps>();
     const currentVault = useCurrentVault();
@@ -444,6 +446,95 @@ export default function IntegrationsIndex({
                             <code>{harvestCurlSnippet}</code>
                         </pre>
                     </div>
+                </section>
+
+                <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/70">
+                    <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 className="flex items-center gap-2 text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+                                <Activity className="h-4 w-4 text-violet-400" />
+                                <span>MCP Agent Usage (Last {audit_summary.window_days} Days)</span>
+                            </h2>
+                            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                                Vault-scoped operational metrics without storing note contents or raw tool arguments.
+                            </p>
+                        </div>
+
+                        <div className="flex items-center gap-3 text-xs">
+                            <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                                {audit_summary.total_calls} calls
+                            </span>
+                            <span className="rounded-md border border-zinc-200 bg-zinc-50 px-2.5 py-1 font-medium text-zinc-700 dark:border-zinc-800 dark:bg-zinc-950 dark:text-zinc-300">
+                                {audit_summary.error_count} errors ({audit_summary.error_rate.toFixed(1)}%)
+                            </span>
+                        </div>
+                    </div>
+
+                    {audit_summary.total_calls === 0 ? (
+                        <p className="rounded-lg border border-dashed border-zinc-200 px-4 py-5 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:text-zinc-400">
+                            No MCP tool invocations recorded for this vault in the last {audit_summary.window_days}{' '}
+                            days.
+                        </p>
+                    ) : (
+                        <div className="grid gap-4 lg:grid-cols-2">
+                            <div>
+                                <h3 className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
+                                    Top Tools
+                                </h3>
+                                <div className="divide-y divide-zinc-100 rounded-lg border border-zinc-200 dark:divide-zinc-800/80 dark:border-zinc-800">
+                                    {audit_summary.top_tools.map((row) => (
+                                        <div
+                                            key={row.tool}
+                                            className="flex items-center justify-between px-3 py-2 text-xs"
+                                        >
+                                            <code className="font-mono font-semibold text-violet-600 dark:text-violet-400">
+                                                {row.tool}
+                                            </code>
+                                            <div className="flex items-center gap-3 text-zinc-600 dark:text-zinc-300">
+                                                <span>{row.total} calls</span>
+                                                {row.errors > 0 && (
+                                                    <span className="text-rose-600 dark:text-rose-400">
+                                                        {row.errors} err
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+
+                            <div>
+                                <h3 className="mb-2 text-xs font-semibold tracking-wide text-zinc-500 uppercase dark:text-zinc-400">
+                                    Activity by Token
+                                </h3>
+                                <div className="divide-y divide-zinc-100 rounded-lg border border-zinc-200 dark:divide-zinc-800/80 dark:border-zinc-800">
+                                    {audit_summary.token_activity.map((row) => (
+                                        <div
+                                            key={`${row.api_token_id ?? 'oauth'}-${row.token_name}`}
+                                            className="flex items-center justify-between px-3 py-2 text-xs"
+                                        >
+                                            <div className="min-w-0">
+                                                <div className="truncate font-medium text-zinc-900 dark:text-zinc-100">
+                                                    {row.token_name}
+                                                </div>
+                                                <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                                                    Last call: {new Date(row.last_called_at).toLocaleString()}
+                                                </div>
+                                            </div>
+                                            <div className="ml-3 flex shrink-0 items-center gap-3 text-zinc-600 dark:text-zinc-300">
+                                                <span>{row.total} calls</span>
+                                                {row.errors > 0 && (
+                                                    <span className="text-rose-600 dark:text-rose-400">
+                                                        {row.errors} err
+                                                    </span>
+                                                )}
+                                            </div>
+                                        </div>
+                                    ))}
+                                </div>
+                            </div>
+                        </div>
+                    )}
                 </section>
 
                 <section className="rounded-xl border border-zinc-200 bg-white p-5 dark:border-zinc-800 dark:bg-zinc-900/70">

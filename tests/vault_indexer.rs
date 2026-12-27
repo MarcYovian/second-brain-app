@@ -448,3 +448,88 @@ async fn failed_embedding_sync_defers_content_hash_so_retry_completes_indexing(
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_vault_app)]
+async fn enriched_breadcrumbs_include_title_folder_and_tags(_app: Application) -> laravel::Result<()> {
+    use app::models::NoteChunk;
+
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    vault.write_atomic(
+        "01_projects/alpha/guide.md",
+        "---\ntitle: Alpha Service\ntags:\n  - rust\n  - backend\n---\n## Troubleshooting\nCheck database connection pool.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "01_projects/beta/guide.md",
+        "---\ntitle: Beta Frontend\ntags:\n  - react\n---\n## Troubleshooting\nInspect Vite asset manifest.\n",
+        true,
+    )?;
+
+    let summary = index_full_vault(&ctx, false).await?;
+    assert_eq!(summary.indexed, 2);
+
+    let chunks = NoteChunk::query()
+        .filter(NoteChunk::vault_id.eq(ctx.id()))
+        .order_by(NoteChunk::id.asc())
+        .get()
+        .await?;
+    assert_eq!(chunks.len(), 2);
+
+    let alpha_chunk = chunks
+        .iter()
+        .find(|c| c.content.contains("connection pool"))
+        .expect("alpha chunk");
+    assert!(alpha_chunk.breadcrumb.contains("[01_projects/alpha]"));
+    assert!(alpha_chunk.breadcrumb.contains("Alpha Service"));
+    assert!(alpha_chunk.breadcrumb.contains("#rust"));
+    assert!(alpha_chunk.breadcrumb.ends_with("> Troubleshooting"));
+
+    let beta_chunk = chunks
+        .iter()
+        .find(|c| c.content.contains("Vite asset manifest"))
+        .expect("beta chunk");
+    assert!(beta_chunk.breadcrumb.contains("[01_projects/beta]"));
+    assert!(beta_chunk.breadcrumb.contains("Beta Frontend"));
+    assert!(beta_chunk.breadcrumb.contains("#react"));
+    assert!(beta_chunk.breadcrumb.ends_with("> Troubleshooting"));
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn full_index_reconciles_out_of_band_changes_and_skips_unchanged(_app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    vault.write_atomic(
+        "02_wiki/steady.md",
+        "---\ntitle: Steady\ntags: [core]\n---\nUnchanged note.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "02_wiki/removed.md",
+        "---\ntitle: Removed\ntags: [core]\n---\nWill be deleted out of band.\n",
+        true,
+    )?;
+
+    let first = index_full_vault(&ctx, false).await?;
+    assert_eq!(first.indexed, 2);
+    assert_eq!(first.skipped, 0);
+
+    // Simulate out-of-band disk mutations missed by watcher.
+    vault.write_atomic(
+        "02_wiki/added.md",
+        "---\ntitle: Added\ntags: [core]\n---\nAdded out of band.\n",
+        true,
+    )?;
+    vault.delete_file("02_wiki/removed.md", true)?;
+
+    let reconciled = index_full_vault(&ctx, false).await?;
+    assert_eq!(reconciled.indexed, 1);
+    assert_eq!(reconciled.skipped, 1);
+    assert_eq!(reconciled.removed, 1);
+
+    Ok(())
+}

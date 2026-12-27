@@ -653,3 +653,158 @@ async fn scheduled_jobs_execute_cleanly_via_handle(_app: Application) -> laravel
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_vault_app)]
+async fn inbox_synthesis_skips_opted_out_ephemeral_and_episodic_notes(_app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    vault.write_atomic(
+        "00_raw/inbox/normal-note.md",
+        "---\ntitle: Normal Wiki Candidate\ntags: [idea]\n---\nShould synthesize.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/opt-out.md",
+        "---\ntitle: Opt Out Scratchpad\nauto_synthesize: false\ntags: [debug]\n---\nMust stay out of wiki.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/ephemeral-log.md",
+        "---\ntitle: Ephemeral Log\nstatus: ephemeral\ntags: [debug]\n---\nTemporary debug log.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/inbox/lesson-log.md",
+        "---\ntitle: Lesson Log\nkind: lesson\ntags: [lesson]\n---\nNegative knowledge.\n",
+        true,
+    )?;
+
+    let run = inbox_synthesis::run(&ctx, AutomationTrigger::Manual).await?;
+    assert_eq!(run.status, AutomationStatus::Succeeded);
+    assert!(vault.read_file("02_wiki/normal-wiki-candidate.md").is_ok());
+    assert!(vault.read_file("02_wiki/opt-out-scratchpad.md").is_err());
+    assert!(vault.read_file("02_wiki/ephemeral-log.md").is_err());
+    assert!(vault.read_file("02_wiki/lesson-log.md").is_err());
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn vault_lint_detects_expired_and_superseded_active_notes(_app: Application) -> laravel::Result<()> {
+    use app::actions::vault_lint;
+
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    vault.write_atomic(
+        "00_raw/handoffs/2020-01-01-old-handoff.md",
+        "---\ntitle: Old Handoff\ntags: [handoff]\nexpires_at: \"2020-01-01\"\n---\nExpired.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "00_raw/handoffs/bad-date.md",
+        "---\ntitle: Bad Date\ntags: [handoff]\nexpires_at: \"not-a-date\"\n---\nShould not crash lint.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "02_wiki/old-decision.md",
+        "---\ntitle: Old Decision\ntags: [adr]\nstatus: superseded\n---\nReplaced by v2.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "04_archive/archived-superseded.md",
+        "---\ntitle: Archived Superseded\ntags: [adr]\nstatus: superseded\nexpires_at: \"2020-01-01\"\n---\nAlready archived.\n",
+        true,
+    )?;
+
+    index_full_vault(&ctx, false).await?;
+    let report = vault_lint::inspect(&ctx).await?;
+
+    assert!(
+        report
+            .expired_notes
+            .iter()
+            .any(|(path, date)| path == "00_raw/handoffs/2020-01-01-old-handoff.md" && date == "2020-01-01")
+    );
+    assert!(
+        !report
+            .expired_notes
+            .iter()
+            .any(|(path, _)| path == "04_archive/archived-superseded.md")
+    );
+    assert!(
+        report
+            .superseded_active_notes
+            .contains(&"02_wiki/old-decision.md".to_string())
+    );
+    assert!(
+        !report
+            .superseded_active_notes
+            .contains(&"04_archive/archived-superseded.md".to_string())
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn audit_summary_and_prune_respect_window_and_empty_state(_app: Application) -> laravel::Result<()> {
+    use app::actions::audit_summary::{prune_audit_logs, summarize};
+    use app::models::McpAuditLog;
+
+    let (_vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    // Empty state: 0 calls, 0.0 error rate.
+    let empty = summarize(&ctx, 30).await?;
+    assert_eq!(empty.total_calls, 0);
+    assert_eq!(empty.error_count, 0);
+    assert_eq!(empty.error_rate, 0.0);
+
+    // Recent ok + recent error + aged (>40 days) log.
+    create!(McpAuditLog {
+        vault_id: ctx.id(),
+        api_token_id: None,
+        tool: "hybrid_search",
+        path_hash: None,
+        ok: true,
+        error_code: None,
+    })
+    .await?;
+    create!(McpAuditLog {
+        vault_id: ctx.id(),
+        api_token_id: None,
+        tool: "put_content",
+        path_hash: None,
+        ok: false,
+        error_code: Some("tool_error"),
+    })
+    .await?;
+    let mut old_row = create!(McpAuditLog {
+        vault_id: ctx.id(),
+        api_token_id: None,
+        tool: "legacy_tool",
+        path_hash: None,
+        ok: true,
+        error_code: None,
+    })
+    .await?;
+    let aged_ts = laravel::now().minus(45.days()).timestamp();
+    update!(old_row { created_at: aged_ts }).await?;
+
+    let summary = summarize(&ctx, 30).await?;
+    assert_eq!(summary.total_calls, 2);
+    assert_eq!(summary.error_count, 1);
+    assert_eq!(summary.error_rate, 50.0);
+
+    let deleted = prune_audit_logs(30).await?;
+    assert_eq!(deleted, 1);
+
+    let remaining = McpAuditLog::query()
+        .filter(McpAuditLog::vault_id.eq(ctx.id()))
+        .count()
+        .await?;
+    assert_eq!(remaining, 2);
+
+    Ok(())
+}

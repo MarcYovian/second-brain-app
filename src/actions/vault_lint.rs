@@ -1,20 +1,26 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::str::FromStr;
 
-use laravel::time::{Dates, ToSpan};
+use laravel::time::{Dates, ToSpan, civil::Date};
+use serde::Serialize;
 
 use crate::models::{AutomationRun, AutomationTrigger, Note, NoteLink};
+use crate::vault::search::extract_note_status;
 use crate::vault::{VaultContext, scope};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct VaultLintReport {
     pub missing_frontmatter: Vec<(String, Vec<&'static str>)>,
     pub missing_index_folders: Vec<(String, usize)>,
     pub broken_links: Vec<(String, i32, String)>,
     pub orphan_notes: Vec<String>,
     pub stale_projects: Vec<(String, String)>,
+    pub expired_notes: Vec<(String, String)>,
+    pub superseded_active_notes: Vec<String>,
 }
 
-/// Lint the indexed vault for frontmatter, folder INDEX.md, broken links, orphans, and stale projects.
+/// Lint the indexed vault for frontmatter, folder INDEX.md, broken links, orphans, stale projects,
+/// expired notes, and active-folder superseded notes.
 pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Result<AutomationRun> {
     scope::record_vault_run(ctx, "vault:lint", trigger, || async {
         let report = inspect(ctx).await?;
@@ -22,16 +28,20 @@ pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Res
             + report.missing_index_folders.len()
             + report.broken_links.len()
             + report.orphan_notes.len()
-            + report.stale_projects.len();
+            + report.stale_projects.len()
+            + report.expired_notes.len()
+            + report.superseded_active_notes.len();
 
         let summary = format!(
-            "Lint complete: {} issue(s) (frontmatter: {}, missing_index: {}, broken_links: {}, orphans: {}, stale_projects: {})",
+            "Lint complete: {} issue(s) (frontmatter: {}, missing_index: {}, broken_links: {}, orphans: {}, stale_projects: {}, expired: {}, superseded_active: {})",
             total,
             report.missing_frontmatter.len(),
             report.missing_index_folders.len(),
             report.broken_links.len(),
             report.orphan_notes.len(),
             report.stale_projects.len(),
+            report.expired_notes.len(),
+            report.superseded_active_notes.len(),
         );
         let output = render_markdown(&report);
         Ok((summary, output))
@@ -99,9 +109,13 @@ pub async fn inspect(ctx: &VaultContext) -> laravel::Result<VaultLintReport> {
         }
     }
 
-    let stale_cutoff = laravel::now().minus(14.days()).timestamp();
+    let now = laravel::now();
+    let stale_cutoff = now.minus(14.days()).timestamp();
+    let today_utc = Date::from_str(&now.format("%Y-%m-%d")).ok();
     let mut orphan_notes = Vec::new();
     let mut stale_projects = Vec::new();
+    let mut expired_notes = Vec::new();
+    let mut superseded_active_notes = Vec::new();
 
     for note in &notes {
         if !is_excluded_orphan(&note.path) && !outlink_notes.contains(&note.id) && !inlink_notes.contains(&note.id) {
@@ -111,6 +125,20 @@ pub async fn inspect(ctx: &VaultContext) -> laravel::Result<VaultLintReport> {
         if is_project_note(&note.path) && note.modified_at < stale_cutoff {
             stale_projects.push((note.path.clone(), note.modified_at.format("%Y-%m-%d")));
         }
+
+        if !is_archived_path(&note.path) {
+            if let Some(today) = today_utc
+                && let Some(raw_expires) = extract_expires_at(&note.frontmatter)
+                && let Ok(expires_date) = Date::from_str(&raw_expires)
+                && expires_date < today
+            {
+                expired_notes.push((note.path.clone(), expires_date.to_string()));
+            }
+
+            if extract_note_status(&note.frontmatter).is_some_and(|status| status.eq_ignore_ascii_case("superseded")) {
+                superseded_active_notes.push(note.path.clone());
+            }
+        }
     }
 
     Ok(VaultLintReport {
@@ -119,7 +147,22 @@ pub async fn inspect(ctx: &VaultContext) -> laravel::Result<VaultLintReport> {
         broken_links,
         orphan_notes,
         stale_projects,
+        expired_notes,
+        superseded_active_notes,
     })
+}
+
+fn is_archived_path(path: &str) -> bool {
+    path == "04_archive" || path.starts_with("04_archive/")
+}
+
+fn extract_expires_at(frontmatter: &serde_json::Value) -> Option<String> {
+    frontmatter
+        .get("expires_at")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
 }
 
 fn is_template_note(path: &str) -> bool {
@@ -207,6 +250,24 @@ fn render_markdown(report: &VaultLintReport) -> String {
     } else {
         for (path, modified_date) in &report.stale_projects {
             out.push_str(&format!("- `{path}` (last modified {modified_date})\n"));
+        }
+    }
+
+    out.push_str("\n## Expired Notes\n");
+    if report.expired_notes.is_empty() {
+        out.push_str("- None\n");
+    } else {
+        for (path, expires_at) in &report.expired_notes {
+            out.push_str(&format!("- `{path}` (expired {expires_at})\n"));
+        }
+    }
+
+    out.push_str("\n## Superseded Active Notes\n");
+    if report.superseded_active_notes.is_empty() {
+        out.push_str("- None\n");
+    } else {
+        for path in &report.superseded_active_notes {
+            out.push_str(&format!("- `{path}`\n"));
         }
     }
 

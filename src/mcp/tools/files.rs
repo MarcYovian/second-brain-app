@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 use crate::mcp::protocol::{
     CallToolResult, RpcError, ensure_object_args, optional_bool, optional_str, require_str, require_string_array,
 };
-use crate::vault::{frontmatter_to_json, parse_frontmatter};
+use crate::vault::{content_hash, frontmatter_to_json, parse_frontmatter};
 
 use super::{ToolContext, ToolEntry, boxed};
 
@@ -50,12 +50,13 @@ pub fn tools() -> Vec<ToolEntry> {
         },
         ToolEntry {
             name: "get_file_contents",
-            description: "Read the UTF-8 contents of a file in the vault.",
+            description: "Read the UTF-8 contents of a file in the vault, optionally including its SHA-256 content_hash.",
             input_schema: || {
                 json!({
                     "type": "object",
                     "properties": {
-                        "file_path": { "type": "string", "description": "Relative path of the file inside the vault." }
+                        "file_path": { "type": "string", "description": "Relative path of the file inside the vault." },
+                        "include_hash": { "type": "boolean", "default": false, "description": "When true, return { path, content, content_hash } instead of plain text." }
                     },
                     "required": ["file_path"]
                 })
@@ -139,14 +140,31 @@ async fn list_files_in_dir(ctx: ToolContext, args: Value) -> Result<CallToolResu
 async fn get_file_contents(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
     let map = ensure_object_args(args)?;
     let file_path = require_str(&map, "file_path")?;
+    let include_hash = optional_bool(&map, "include_hash", false)?;
 
     let vault = match ctx.open_vault() {
         Ok(v) => v,
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
-    match vault.read_file(&file_path) {
-        Ok(content) => Ok(CallToolResult::from_json(Value::String(content))),
+    let (vp, _) = match vault.resolve(&file_path) {
+        Ok(resolved) => resolved,
+        Err(err) => return Ok(CallToolResult::error(err.to_string())),
+    };
+
+    match vault.read_file(vp.as_str()) {
+        Ok(content) => {
+            if include_hash {
+                let hash = content_hash(&content);
+                Ok(CallToolResult::from_json(json!({
+                    "path": vp.to_string(),
+                    "content": content,
+                    "content_hash": hash,
+                })))
+            } else {
+                Ok(CallToolResult::from_json(Value::String(content)))
+            }
+        }
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
 }

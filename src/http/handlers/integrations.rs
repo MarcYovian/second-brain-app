@@ -6,6 +6,7 @@ use laravel::time::Timestamp;
 use laravel::url;
 use serde::Serialize;
 
+use crate::actions::audit_summary::{DEFAULT_AUDIT_WINDOW_DAYS, summarize as summarize_audit_logs};
 use crate::config::{OAuthConfig, VaultConfig};
 use crate::mcp::tools::list_schemas;
 use crate::models::{OAuthClient, User, VaultRecord};
@@ -81,6 +82,8 @@ pub async fn index(
         })
         .collect();
 
+    let audit_summary = summarize_audit_logs(&ctx, DEFAULT_AUDIT_WINDOW_DAYS).await?;
+
     Ok(inertia::render(
         "Integrations/Index",
         props! {
@@ -95,6 +98,7 @@ pub async fn index(
             oauth_allow_dcr,
             oauth_clients,
             tools,
+            audit_summary,
         },
     ))
 }

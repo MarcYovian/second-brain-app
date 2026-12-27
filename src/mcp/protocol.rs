@@ -311,6 +311,44 @@ pub fn optional_string_array(args: &Map<String, Value>, key: &str) -> Result<Vec
     }
 }
 
+pub fn optional_opt_str(args: &Map<String, Value>, key: &str) -> Result<Option<String>, RpcError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => {
+            let trimmed = s.trim();
+            if trimmed.is_empty() {
+                Ok(None)
+            } else {
+                Ok(Some(trimmed.to_string()))
+            }
+        }
+        Some(_) => Err(RpcError::invalid_params(format!("parameter '{key}' must be a string"))),
+    }
+}
+
+pub fn optional_opt_i64(args: &Map<String, Value>, key: &str) -> Result<Option<i64>, RpcError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(n)) => n
+            .as_i64()
+            .map(Some)
+            .ok_or_else(|| RpcError::invalid_params(format!("parameter '{key}' must be an integer"))),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "parameter '{key}' must be an integer"
+        ))),
+    }
+}
+
+pub fn optional_opt_string_array(args: &Map<String, Value>, key: &str) -> Result<Option<Vec<String>>, RpcError> {
+    match args.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => parse_string_vec(items, key).map(Some),
+        Some(_) => Err(RpcError::invalid_params(format!(
+            "parameter '{key}' must be an array of strings"
+        ))),
+    }
+}
+
 pub fn require_object(args: &Map<String, Value>, key: &str) -> Result<Value, RpcError> {
     match args.get(key) {
         None | Some(Value::Null) => Err(RpcError::invalid_params(format!("missing required parameter '{key}'"))),

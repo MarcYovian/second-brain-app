@@ -42,7 +42,7 @@ where
 }
 
 pub fn all_tools() -> Vec<ToolEntry> {
-    let mut tools = Vec::with_capacity(23);
+    let mut tools = Vec::with_capacity(26);
     tools.extend(files::tools());
     tools.extend(editing::tools());
     tools.extend(search::tools());

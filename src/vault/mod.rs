@@ -15,8 +15,8 @@ pub mod scope;
 pub mod search;
 pub mod tasks;
 
-pub use chunker::{DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown};
-pub use context::VaultContext;
+pub use chunker::{ChunkContext, DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown, chunk_markdown_with_context};
+pub use context::{MAX_INITIALIZE_INSTRUCTIONS_CHARS, VaultContext, build_initialize_instructions};
 pub use files::{VaultEntry, content_hash};
 pub use frontmatter::{
     ParsedNote, extract_tags, extract_title, frontmatter_to_json, parse_frontmatter, serialize_frontmatter,
@@ -37,7 +37,7 @@ pub use provision::{
     render_template, validate_kind, validate_slug,
 };
 pub use search::{
-    ComplexFilter, DEFAULT_MIN_SIMILARITY, SearchHit, SearchMode, complex_search, hybrid_search, search_by_tag,
-    simple_search,
+    ComplexFilter, DEFAULT_MIN_SIMILARITY, HybridSearchOptions, SearchHit, SearchMode, complex_search, hybrid_search,
+    hybrid_search_with_options, search_by_tag, simple_search,
 };
 pub use tasks::{ExtractedTask, extract_tasks, toggle_task_line};

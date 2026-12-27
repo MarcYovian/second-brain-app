@@ -8,7 +8,7 @@ use serde::Serialize;
 
 use crate::models::{Note, NoteChunk, NoteLink, NoteTask, TaskPriority, TaskStatus};
 
-use super::chunker::{DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown};
+use super::chunker::{ChunkContext, DEFAULT_MAX_CHUNK_CHARS, NoteChunkDraft, chunk_markdown_with_context};
 use super::context::VaultContext;
 use super::files::content_hash;
 use super::frontmatter::{extract_tags, extract_title, frontmatter_to_json, parse_frontmatter};
@@ -73,10 +73,16 @@ pub async fn index_single_note(ctx: &VaultContext, rel_path: &str, force: bool) 
     let title = truncate_chars(&raw_title, MAX_INDEXED_VARCHAR_CHARS);
     let folder = truncate_chars(&vault_path.folder(), MAX_INDEXED_VARCHAR_CHARS);
     let frontmatter = frontmatter_to_json(&parsed.frontmatter);
-    let tags = serde_json::json!(extract_tags(&parsed.frontmatter, &parsed.body));
+    let extracted_tags = extract_tags(&parsed.frontmatter, &parsed.body);
+    let tags = serde_json::json!(&extracted_tags);
     let extracted_links = extract_links(&parsed.body);
     let extracted_tasks = extract_tasks(&raw);
-    let chunk_drafts = chunk_markdown(&raw_title, &raw, DEFAULT_MAX_CHUNK_CHARS);
+    let chunk_ctx = ChunkContext {
+        title: &raw_title,
+        folder: &folder,
+        tags: &extracted_tags,
+    };
+    let chunk_drafts = chunk_markdown_with_context(&chunk_ctx, &raw, DEFAULT_MAX_CHUNK_CHARS);
 
     let chunk_count = chunk_drafts.len();
     let link_count = extracted_links.len();

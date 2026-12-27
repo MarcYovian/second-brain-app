@@ -267,3 +267,18 @@ Karena Gemini Web membatasi maksimal 1 custom MCP connector per origin/host, gun
    - **Eksplisit per vault:** tambah Public Hostname + CNAME proxied `<slug>-brain.example.com` untuk masing-masing vault aktif.
 3. Buat **OAuth Client terpisah per vault** di halaman `/integrations` (agar pencabutan akses satu vault tidak memutus vault lain), lalu hubungkan `https://<slug>-brain.example.com/api/mcp` di masing-masing konektor Gemini Web.
 4. Override hostname kustom per vault (opsional): gunakan `--host custom.example.com` pada `vault:create`/`vault:adopt` atau isi **Custom MCP Hostname** di `/vaults`.
+
+---
+
+## 9. Pemeliharaan Index & Retensi Audit MCP
+
+- **Jaring Pengaman Index (`vault:index`):** Scheduler menjalankan `vault:index` setiap 6 jam (UTC) dengan `.without_overlapping()`. File yang `content_hash`-nya tidak berubah otomatis dilewati.
+- **Re-index Setelah Upgrade Breadcrumb:** Setelah rilis yang memperkaya format `breadcrumb` chunk (title, folder, tags), jalankan re-index paksa sekali agar embedding lama diperbarui:
+  ```bash
+  docker compose exec app laravel vault:index --force
+  ```
+- **Retensi Audit Log (`audit:prune`):** Scheduler menjalankan `audit:prune` setiap hari pukul `02:00` UTC untuk menghapus baris `mcp_audit_logs` yang lebih tua dari 30 hari. Bisa juga dijalankan manual dengan jendela hari kustom:
+  ```bash
+  docker compose exec app laravel audit:prune --days 30
+  ```
+
