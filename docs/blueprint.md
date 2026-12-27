@@ -409,6 +409,12 @@ Setiap fase baru selesai kalau gate kualitas lulus **di dalam Docker**: `cargo f
 
 ---
 
-## 16. Pertanyaan terbuka
+## 16. Peningkatan Memori Lintas-Agent & Observabilitas
+
+- **MCP Surface (26 tools):** Mempertahankan kompatibilitas penuh 23 tool baseline dan menambah 3 tool aditif: `recall_context` (read-only composite brief: `ACTIVE_STATE.md`, handoff terbaru, dan pencarian topik), `save_session_note` (catatan episodik `handoff` / `lesson` di `01_projects/<slug>/handoffs/` atau `00_raw/handoffs/` dengan `auto_synthesize: false`), dan `lint_vault` (inspeksi hygiene read-only). `initialize.instructions` menyuntikkan ringkasan `AGENTS.md` + arahan `recall_context` (maks 2.000 karakter).
+- **Presisi Pencarian & Embedding:** `hybrid_search` mendukung filter opsional (`folder`, `exclude_archive` default `true`, `tag`, `modified_within_days`, `exclude_statuses` default `["superseded", "archived"]`, `dedupe_by_note` default `true`, `recency_boost` default `false`) dan menyertakan `modified_at`, `tags`, `status` pada `SearchHit`. Breadcrumb chunk diperkaya dengan `folder`, `title`, dan `tags`.
+- **Reliabilitas & Retensi:** `get_file_contents` mendukung `include_hash: true` (opt-in), sedangkan `put_content`/`patch_content` mendukung `expected_hash` dan mengembalikan `content_hash`. Scheduler menjalankan `vault:index` setiap 6 jam dan `audit:prune` harian (retensi 30 hari untuk `mcp_audit_logs`), sementara halaman Integrations menampilkan ringkasan pemakaian MCP per vault.
+
+## 17. Pertanyaan terbuka
 
 Tidak ada pertanyaan terbuka saat ini.

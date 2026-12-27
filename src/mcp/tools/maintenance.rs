@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 
+use crate::actions::vault_lint;
 use crate::jobs::RebuildIndex;
 use crate::mcp::protocol::{CallToolResult, RpcError, ensure_object_args, optional_bool};
 use crate::vault::{git_sync, index_full_vault};
@@ -34,6 +35,18 @@ pub fn tools() -> Vec<ToolEntry> {
                 })
             },
             call: |ctx, args| boxed(tool_rebuild_search_index(ctx, args)),
+        },
+        ToolEntry {
+            name: "lint_vault",
+            description: "Run read-only vault hygiene inspection (frontmatter, missing INDEX.md, broken links, orphans, stale projects, expired notes, and superseded active notes).",
+            input_schema: || {
+                json!({
+                    "type": "object",
+                    "properties": {},
+                    "required": []
+                })
+            },
+            call: |ctx, args| boxed(tool_lint_vault(ctx, args)),
         },
     ]
 }
@@ -77,6 +90,15 @@ async fn tool_rebuild_search_index(ctx: ToolContext, args: Value) -> Result<Call
             "background": false,
             "summary": summary,
         }))),
+        Err(err) => Ok(CallToolResult::error(err.to_string())),
+    }
+}
+
+async fn tool_lint_vault(ctx: ToolContext, args: Value) -> Result<CallToolResult, RpcError> {
+    let _ = ensure_object_args(args)?;
+
+    match vault_lint::inspect(&ctx.vault).await {
+        Ok(report) => Ok(CallToolResult::from_serializable(&report)),
         Err(err) => Ok(CallToolResult::error(err.to_string())),
     }
 }

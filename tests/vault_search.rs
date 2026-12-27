@@ -367,3 +367,147 @@ async fn tag_and_complex_search_filter_notes_accurately(_app: Application) -> la
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_vault_app)]
+async fn hybrid_search_precision_filters_dedupe_and_recency_boost(_app: Application) -> laravel::Result<()> {
+    use app::models::Note;
+    use app::vault::{HybridSearchOptions, hybrid_search_with_options};
+    use laravel::model::update;
+    use laravel::time::{Dates, ToSpan};
+
+    let (vault, _guard) = test_vault();
+    let ctx = app::testing::vault_context().await?;
+
+    // Active multi-section note matching "deploy" in 3 sections (tests dedupe_by_note).
+    vault.write_atomic(
+        "01_projects/app/deploy-guide.md",
+        "---\ntitle: App Deploy Guide\ntags:\n  - ops/docker\nstatus: active\n---\n# Step 1\nDeploy container image cleanly.\n\n# Step 2\nDeploy postgres migrations safely.\n\n# Step 3\nDeploy healthcheck verification.\n",
+        true,
+    )?;
+    // Second active note in another folder.
+    vault.write_atomic(
+        "02_wiki/legacy-deploy.md",
+        "---\ntitle: Legacy Deploy\ntags:\n  - ops\nstatus: active\n---\n# Old Flow\nDeploy using legacy script.\n",
+        true,
+    )?;
+    // Superseded active-folder note (excluded by default).
+    vault.write_atomic(
+        "02_wiki/superseded-deploy.md",
+        "---\ntitle: Superseded Deploy\ntags:\n  - ops\nstatus: superseded\n---\n# Replaced\nDeploy via deprecated manual SSH.\n",
+        true,
+    )?;
+    // Archived note (excluded by default).
+    vault.write_atomic(
+        "04_archive/old-deploy.md",
+        "---\ntitle: Archived Deploy\ntags:\n  - ops\nstatus: archived\n---\n# Archive\nDeploy archive backup note.\n",
+        true,
+    )?;
+
+    index_full_vault(&ctx, false).await?;
+
+    // Age `legacy-deploy.md` by 45 days so modified_within_days and recency_boost can be verified.
+    let mut legacy = Note::query()
+        .filter(Note::vault_id.eq(ctx.id()))
+        .filter(Note::path.eq("02_wiki/legacy-deploy.md"))
+        .first()
+        .await?
+        .expect("legacy note indexed");
+    let old_ts = laravel::now().minus(45.days()).timestamp();
+    update!(legacy { modified_at: old_ts }).await?;
+
+    // 1. Default options: excludes 04_archive and superseded, deduplicates multi-section note, includes metadata.
+    let default_hits = hybrid_search(&ctx, "deploy", 10, 0.0, None).await?;
+    let default_paths: Vec<&str> = default_hits.iter().map(|h| h.path.as_str()).collect();
+    assert!(default_paths.contains(&"01_projects/app/deploy-guide.md"));
+    assert!(default_paths.contains(&"02_wiki/legacy-deploy.md"));
+    assert!(!default_paths.contains(&"02_wiki/superseded-deploy.md"));
+    assert!(!default_paths.contains(&"04_archive/old-deploy.md"));
+    assert_eq!(
+        default_paths
+            .iter()
+            .filter(|&&p| p == "01_projects/app/deploy-guide.md")
+            .count(),
+        1,
+        "multi-section note should be deduplicated by default"
+    );
+    let guide_hit = default_hits
+        .iter()
+        .find(|h| h.path == "01_projects/app/deploy-guide.md")
+        .unwrap();
+    assert_eq!(guide_hit.status.as_deref(), Some("active"));
+    assert!(guide_hit.tags.iter().any(|t| t == "ops/docker"));
+
+    // 2. Disabling dedupe_by_note returns multiple chunks from the same note.
+    let undeduped = hybrid_search_with_options(
+        &ctx,
+        "deploy",
+        10,
+        0.0,
+        None,
+        &HybridSearchOptions {
+            dedupe_by_note: false,
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert!(
+        undeduped
+            .iter()
+            .filter(|h| h.path == "01_projects/app/deploy-guide.md")
+            .count()
+            >= 2
+    );
+
+    // 3. Disabling exclude_archive and exclude_statuses surfaces archived & superseded notes.
+    let all_hits = hybrid_search_with_options(
+        &ctx,
+        "deploy",
+        10,
+        0.0,
+        None,
+        &HybridSearchOptions {
+            exclude_archive: false,
+            exclude_statuses: Vec::new(),
+            ..Default::default()
+        },
+    )
+    .await?;
+    let all_paths: Vec<&str> = all_hits.iter().map(|h| h.path.as_str()).collect();
+    assert!(all_paths.contains(&"02_wiki/superseded-deploy.md"));
+    assert!(all_paths.contains(&"04_archive/old-deploy.md"));
+
+    // 4. Folder + tag + modified_within_days filters + widened candidate pool (limit = 1).
+    let filtered = hybrid_search_with_options(
+        &ctx,
+        "deploy",
+        1,
+        0.0,
+        None,
+        &HybridSearchOptions {
+            folder: Some("01_projects/app".to_string()),
+            tag: Some("#ops".to_string()),
+            modified_within_days: Some(7),
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(filtered[0].path, "01_projects/app/deploy-guide.md");
+
+    // 5. recency_boost promotes the fresh note above the 45-day-old note.
+    let boosted = hybrid_search_with_options(
+        &ctx,
+        "deploy",
+        5,
+        0.0,
+        None,
+        &HybridSearchOptions {
+            recency_boost: true,
+            ..Default::default()
+        },
+    )
+    .await?;
+    assert_eq!(boosted[0].path, "01_projects/app/deploy-guide.md");
+
+    Ok(())
+}

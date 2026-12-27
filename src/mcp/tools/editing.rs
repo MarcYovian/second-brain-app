@@ -1,8 +1,10 @@
 use serde_json::{Value, json};
 
 use crate::events::{NoteDeleted, NoteWritten};
-use crate::mcp::protocol::{CallToolResult, RpcError, ensure_object_args, optional_bool, optional_str, require_str};
-use crate::vault::{PatchMode, patch_markdown};
+use crate::mcp::protocol::{
+    CallToolResult, RpcError, ensure_object_args, optional_bool, optional_opt_str, optional_str, require_str,
+};
+use crate::vault::{PatchMode, content_hash, patch_markdown};
 
 use super::{ToolContext, ToolEntry, boxed};
 
@@ -17,7 +19,8 @@ pub fn tools() -> Vec<ToolEntry> {
                     "properties": {
                         "file_path": { "type": "string", "description": "Relative vault file path." },
                         "content": { "type": "string", "description": "Full UTF-8 file content to write." },
-                        "overwrite": { "type": "boolean", "default": true, "description": "Whether to overwrite an existing file." }
+                        "overwrite": { "type": "boolean", "default": true, "description": "Whether to overwrite an existing file." },
+                        "expected_hash": { "type": "string", "description": "Optional SHA-256 content_hash of the current file for optimistic concurrency protection." }
                     },
                     "required": ["file_path", "content"]
                 })
@@ -61,7 +64,8 @@ pub fn tools() -> Vec<ToolEntry> {
                             ],
                             "default": "append_to_section",
                             "description": "Patch operation mode."
-                        }
+                        },
+                        "expected_hash": { "type": "string", "description": "Optional SHA-256 content_hash of the current file for optimistic concurrency protection." }
                     },
                     "required": ["file_path", "target", "content"]
                 })
@@ -120,17 +124,36 @@ async fn put_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, Rp
     let file_path = require_str(&map, "file_path")?;
     let content = require_str(&map, "content")?;
     let overwrite = optional_bool(&map, "overwrite", true)?;
+    let expected_hash = optional_opt_str(&map, "expected_hash")?;
 
     let vault = match ctx.open_vault() {
         Ok(v) => v,
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
+    if let Some(ref expected) = expected_hash {
+        let current = match vault.read_file(&file_path) {
+            Ok(raw) => raw,
+            Err(_) => {
+                return Ok(CallToolResult::error(format!(
+                    "conflict: expected_hash provided for missing file '{file_path}'"
+                )));
+            }
+        };
+        let actual = content_hash(&current);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Ok(CallToolResult::error(format!(
+                "conflict: expected_hash mismatch for '{file_path}' (expected {expected}, actual {actual})"
+            )));
+        }
+    }
+
     let vp = match vault.write_atomic(&file_path, &content, overwrite) {
         Ok(vp) => vp,
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
+    let new_hash = content_hash(&content);
     let path = vp.to_string();
     if let Err(err) = (NoteWritten {
         vault_id: ctx.vault.id(),
@@ -145,6 +168,7 @@ async fn put_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, Rp
     Ok(CallToolResult::from_json(json!({
         "path": path,
         "written": true,
+        "content_hash": new_hash,
     })))
 }
 
@@ -186,6 +210,7 @@ async fn patch_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
     let target = require_str(&map, "target")?;
     let content = require_str(&map, "content")?;
     let mode_str = optional_str(&map, "mode", "append_to_section")?;
+    let expected_hash = optional_opt_str(&map, "expected_hash")?;
 
     let mode = match parse_patch_mode(&mode_str) {
         Ok(mode) => mode,
@@ -202,6 +227,15 @@ async fn patch_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
+    if let Some(ref expected) = expected_hash {
+        let actual = content_hash(&raw);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Ok(CallToolResult::error(format!(
+                "conflict: expected_hash mismatch for '{file_path}' (expected {expected}, actual {actual})"
+            )));
+        }
+    }
+
     let patched = match patch_markdown(&raw, &target, &content, mode) {
         Ok(updated) => updated,
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
@@ -212,6 +246,7 @@ async fn patch_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
         Err(err) => return Ok(CallToolResult::error(err.to_string())),
     };
 
+    let new_hash = content_hash(&patched);
     let path = vp.to_string();
     if let Err(err) = (NoteWritten {
         vault_id: ctx.vault.id(),
@@ -227,6 +262,7 @@ async fn patch_content(ctx: ToolContext, args: Value) -> Result<CallToolResult, 
         "path": path,
         "patched": true,
         "mode": mode_str,
+        "content_hash": new_hash,
     })))
 }
 

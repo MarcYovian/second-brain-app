@@ -709,10 +709,12 @@ async fn token_vault_grants_and_per_vault_abilities_enforce_404_isolation(app: A
     init.assert_ok();
     let init_json: Value = init.json();
     assert_eq!(init_json["result"]["serverInfo"]["name"], "second-brain:personal");
-    assert_eq!(
-        init_json["result"]["instructions"],
-        "Vault: Personal (personal). All paths are relative to this vault."
-    );
+    let instructions = init_json["result"]["instructions"]
+        .as_str()
+        .expect("instructions string");
+    assert!(instructions.starts_with("Vault: Personal (personal). All paths are relative to this vault."));
+    assert!(instructions.contains("recall_context"));
+    assert!(instructions.chars().count() <= 2000);
 
     // tools/call search only returns personal note and records McpAuditLog
     let search_call = app
@@ -2343,6 +2345,135 @@ async fn production_trust_hosts_allows_vault_subdomains_and_blocks_foreign_hosts
 
     let up = app.get("http://127.0.0.1:8000/up").await;
     up.assert_ok();
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn mcp_recall_context_and_lint_vault_enforce_cross_vault_http_isolation(app: Application) -> laravel::Result<()> {
+    let (cfg, _guard) = vaults_guard();
+    let user = User::factory().create().await?;
+
+    let personal = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Personal",
+            slug: Some("personal"),
+            kind: "personal",
+            is_default: true,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+    let kantor = provision_vault(
+        ProvisionVaultRequest {
+            user_id: user.id,
+            name: "Kantor",
+            slug: Some("kantor"),
+            kind: "work",
+            is_default: false,
+            notify_telegram: false,
+        },
+        &cfg,
+    )
+    .await?;
+
+    let (token_personal_plain, token_personal_hash) = ApiToken::generate_token();
+    let token_personal = create!(ApiToken {
+        user_id: user.id,
+        name: "personal-mcp",
+        token_hash: &token_personal_hash,
+        abilities: json!(["mcp"]),
+        last_used_at: None,
+        expires_at: None,
+    })
+    .await?;
+    create!(ApiTokenVault {
+        api_token_id: token_personal.id,
+        vault_id: personal.id,
+        abilities: json!(["mcp"]),
+    })
+    .await?;
+
+    let personal_fs = personal.open_fs(&cfg.vaults_root)?;
+    let kantor_fs = kantor.open_fs(&cfg.vaults_root)?;
+
+    personal_fs.write_atomic("ACTIVE_STATE.md", "PersonalOnlyState111\n", true)?;
+    personal_fs.write_atomic(
+        "00_raw/handoffs/2026-12-27-personal-handoff.md",
+        "---\ntitle: Personal Handoff\nkind: handoff\nstatus: active\ntags: [handoff]\n---\nPersonalOnlyTopic111\n",
+        true,
+    )?;
+
+    kantor_fs.write_atomic("ACTIVE_STATE.md", "KantorSecretState999\n", true)?;
+    kantor_fs.write_atomic(
+        "00_raw/handoffs/2026-12-27-kantor-secret.md",
+        "---\ntitle: Kantor Secret Handoff\nkind: handoff\nstatus: superseded\nexpires_at: \"2020-01-01\"\ntags: [handoff]\n---\nKantorSecretTopic999\n",
+        true,
+    )?;
+
+    let ctx_personal = app::testing::vault_context_for(&personal)?;
+    let ctx_kantor = app::testing::vault_context_for(&kantor)?;
+    index_full_vault(&ctx_personal, false).await?;
+    index_full_vault(&ctx_kantor, false).await?;
+
+    // 1. POST /api/v/personal/mcp recall_context never leaks Kantor active_state, handoffs, or search hits.
+    let recall_res = app
+        .post("/api/v/personal/mcp")
+        .token(&token_personal_plain)
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "recall_context", "arguments": { "topic": "KantorSecretTopic999" } }
+        }))
+        .await;
+    recall_res.assert_ok();
+    let recall_text = recall_res.json()["result"]["content"][0]["text"]
+        .as_str()
+        .expect("recall_context text")
+        .to_string();
+    let recall_json: Value = serde_json::from_str(&recall_text)?;
+    assert!(
+        recall_json["active_state"]
+            .as_str()
+            .unwrap()
+            .contains("PersonalOnlyState111")
+    );
+    assert!(!recall_text.contains("KantorSecretState999"));
+    assert!(!recall_text.contains("kantor-secret.md"));
+    assert!(recall_json["topic_hits"].as_array().unwrap().is_empty());
+
+    // 2. POST /api/v/personal/mcp lint_vault never leaks Kantor expired or superseded notes.
+    let lint_res = app
+        .post("/api/v/personal/mcp")
+        .token(&token_personal_plain)
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "lint_vault", "arguments": {} }
+        }))
+        .await;
+    lint_res.assert_ok();
+    let lint_text = lint_res.json()["result"]["content"][0]["text"]
+        .as_str()
+        .expect("lint_vault text")
+        .to_string();
+    assert!(!lint_text.contains("kantor-secret.md"));
+
+    // 3. Token without Kantor grant receives uniform 404 on /api/v/kantor/mcp.
+    app.post("/api/v/kantor/mcp")
+        .token(&token_personal_plain)
+        .json(json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": { "name": "recall_context", "arguments": {} }
+        }))
+        .await
+        .assert_not_found();
 
     Ok(())
 }

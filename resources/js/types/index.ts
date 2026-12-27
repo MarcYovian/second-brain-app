@@ -234,6 +234,9 @@ export interface SearchHit {
     breadcrumb: string;
     snippet: string;
     folder: string;
+    modified_at?: string;
+    tags?: string[];
+    status?: string | null;
 }
 
 export interface SearchResponse {
@@ -245,6 +248,29 @@ export interface SearchResponse {
 export interface McpToolSummary {
     name: string;
     description: string;
+}
+
+export interface McpToolUsageItem {
+    tool: string;
+    total: number;
+    errors: number;
+}
+
+export interface McpTokenActivityItem {
+    api_token_id: number | null;
+    token_name: string;
+    total: number;
+    errors: number;
+    last_called_at: string;
+}
+
+export interface McpAuditSummary {
+    window_days: number;
+    total_calls: number;
+    error_count: number;
+    error_rate: number;
+    top_tools: McpToolUsageItem[];
+    token_activity: McpTokenActivityItem[];
 }
 
 export interface OAuthClientItem {
@@ -289,6 +315,7 @@ export interface IntegrationsIndexProps {
     oauth_allow_dcr: boolean;
     oauth_clients: OAuthClientItem[];
     tools: McpToolSummary[];
+    audit_summary: McpAuditSummary;
 }
 
 export interface ApiTokenVaultItem {

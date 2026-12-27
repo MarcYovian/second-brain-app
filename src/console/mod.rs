@@ -1,3 +1,4 @@
+mod audit_prune;
 mod inbox_synthesize;
 mod inspire;
 mod reminder_send;
@@ -28,6 +29,11 @@ fn schedule(schedule: &mut Schedule) {
     schedule
         .command("reminder:send")
         .daily_at("01:00")
+        .without_overlapping();
+    schedule.command("audit:prune").daily_at("02:00").without_overlapping();
+    schedule
+        .command("vault:index")
+        .cron("0 */6 * * *")
         .without_overlapping();
     schedule.command("vault:sync").daily_at("16:00").without_overlapping();
     schedule.command("vault:lint").daily_at("20:00").without_overlapping();

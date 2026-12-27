@@ -208,10 +208,10 @@ async fn mcp_auth_protocol_and_tool_list_contract(app: Application) -> laravel::
     .await;
     assert_eq!(wrong_type["error"]["code"], -32602);
 
-    // tools/list -> exact 23 tools with valid schemas
+    // tools/list -> exact 26 tools (23 baseline + 3 additive) with valid schemas
     let list_res = mcp_call(&app, &mcp_token, 8, "tools/list", json!({})).await;
     let tools = list_res["result"]["tools"].as_array().expect("tools array");
-    assert_eq!(tools.len(), 23);
+    assert_eq!(tools.len(), 26);
 
     let actual_names: BTreeSet<&str> = tools
         .iter()
@@ -243,10 +243,13 @@ async fn mcp_auth_protocol_and_tool_list_contract(app: Application) -> laravel::
         "get_recent_periodic_notes",
         "get_recent_changes",
         "hybrid_search",
+        "recall_context",
         "get_backlinks",
         "get_outlinks",
         "rebuild_search_index",
+        "lint_vault",
         "capture_inbox_note",
+        "save_session_note",
     ]
     .into_iter()
     .collect();
@@ -652,6 +655,410 @@ async fn mcp_all_23_tools_work_end_to_end(app: Application) -> laravel::Result<(
     assert_eq!(git_res["committed"], true);
     assert_eq!(git_res["pushed"], false);
     assert!(git_res["summary"].as_str().unwrap().contains("no remote configured"));
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn mcp_initialize_instructions_and_recall_context(app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
+    let token = create_token(&user, "mcp", json!(["mcp"])).await?;
+
+    // 1. Missing AGENTS.md falls back cleanly and mentions recall_context.
+    let init_fallback = mcp_call(&app, &token, 1, "initialize", json!({})).await;
+    let fallback_text = init_fallback["result"]["instructions"].as_str().unwrap();
+    assert!(fallback_text.contains("recall_context"));
+    assert!(fallback_text.chars().count() <= 2000);
+
+    // 2. Oversized AGENTS.md is truncated cleanly to <= 2000 chars.
+    let huge_agents = format!("# Vault Rules\n{}", "- Rule line for agents.\n".repeat(150));
+    vault.write_atomic("AGENTS.md", &huge_agents, true)?;
+    let init_trunc = mcp_call(&app, &token, 2, "initialize", json!({})).await;
+    let trunc_text = init_trunc["result"]["instructions"].as_str().unwrap();
+    assert!(trunc_text.contains("Vault Rules"));
+    assert!(trunc_text.contains("truncated"));
+    assert!(trunc_text.chars().count() <= 2000);
+
+    // 3. recall_context returns ACTIVE_STATE.md, recent handoffs, and optional topic hits in one call.
+    vault.write_atomic("ACTIVE_STATE.md", "# Active Focus\nShip memory upgrades.\n", true)?;
+    vault.write_atomic(
+        "02_wiki/vector-search.md",
+        "---\ntitle: Vector Search\ntags: [search]\nstatus: active\n---\n# Hybrid\nPgvector hybrid search notes.\n",
+        true,
+    )?;
+
+    let saved = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            3,
+            "save_session_note",
+            json!({
+                "kind": "handoff",
+                "title": "Search Precision Handoff",
+                "problem": "Archived notes polluted search results.",
+                "failed_attempts": ["Tried filtering inside SQL without filterable mark"],
+                "resolution": "Over-fetch and filter in Rust with HybridSearchOptions.",
+                "project_slug": "second-brain",
+                "related_files": ["src/vault/search.rs"],
+                "tags": ["search"],
+                "expires_at": "2027-06-01"
+            }),
+        )
+        .await,
+    );
+    let saved_path = saved["path"].as_str().unwrap();
+    assert!(saved_path.starts_with("01_projects/second-brain/handoffs/"));
+    assert!(saved["content_hash"].as_str().unwrap().len() == 64);
+
+    // Index disk files before calling recall_context.
+    call_tool(
+        &app,
+        &token,
+        4,
+        "rebuild_search_index",
+        json!({ "force": false, "background": false }),
+    )
+    .await;
+
+    let brief_no_topic = parse_tool_result_json(&call_tool(&app, &token, 5, "recall_context", json!({})).await);
+    assert!(
+        brief_no_topic["active_state"]
+            .as_str()
+            .unwrap()
+            .contains("Ship memory upgrades")
+    );
+    assert_eq!(brief_no_topic["recent_handoffs"].as_array().unwrap().len(), 1);
+    assert!(brief_no_topic["topic_hits"].as_array().unwrap().is_empty());
+
+    let brief_with_topic =
+        parse_tool_result_json(&call_tool(&app, &token, 6, "recall_context", json!({ "topic": "pgvector" })).await);
+    assert!(!brief_with_topic["topic_hits"].as_array().unwrap().is_empty());
+    assert_eq!(brief_with_topic["topic_hits"][0]["path"], "02_wiki/vector-search.md");
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn mcp_session_note_validation_optimistic_concurrency_and_lint_vault(app: Application) -> laravel::Result<()> {
+    let (_vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
+    let token = create_token(&user, "mcp", json!(["mcp"])).await?;
+
+    // Unscoped lesson saves under 00_raw/handoffs/.
+    let lesson = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            1,
+            "save_session_note",
+            json!({
+                "kind": "lesson",
+                "title": "ONNX AVX2 Pitfall",
+                "problem": "Homelab CPU lacks AVX2.",
+                "failed_attempts": ["Default ort feature crashed with SIGILL"],
+                "resolution": "Use ort-load-dynamic with ORT_DYLIB_PATH."
+            }),
+        )
+        .await,
+    );
+    assert!(lesson["path"].as_str().unwrap().starts_with("00_raw/handoffs/"));
+
+    // Path-traversal project_slug and invalid expires_at are rejected cleanly.
+    let bad_slug = call_tool(
+        &app,
+        &token,
+        2,
+        "save_session_note",
+        json!({
+            "kind": "handoff",
+            "title": "Bad Slug",
+            "problem": "p",
+            "resolution": "r",
+            "project_slug": "../escape"
+        }),
+    )
+    .await;
+    assert_eq!(bad_slug["result"]["isError"], true);
+
+    let bad_date = call_tool(
+        &app,
+        &token,
+        3,
+        "save_session_note",
+        json!({
+            "kind": "handoff",
+            "title": "Bad Date",
+            "problem": "p",
+            "resolution": "r",
+            "expires_at": "12-31-2026"
+        }),
+    )
+    .await;
+    assert_eq!(bad_date["result"]["isError"], true);
+
+    // Optimistic concurrency: put_content returns content_hash; get_file_contents defaults to plain string,
+    // and include_hash: true returns { path, content, content_hash }.
+    let created = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            4,
+            "put_content",
+            json!({
+                "file_path": "02_wiki/concurrent.md",
+                "content": "---\ntitle: Concurrent\ntags: [test]\nstatus: superseded\nexpires_at: \"2020-01-01\"\n---\n# Section\nVersion 1\n"
+            }),
+        )
+        .await,
+    );
+    let v1_hash = created["content_hash"].as_str().unwrap().to_string();
+
+    let plain_read = call_tool(
+        &app,
+        &token,
+        5,
+        "get_file_contents",
+        json!({ "file_path": "02_wiki/concurrent.md" }),
+    )
+    .await;
+    assert!(
+        plain_read["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Version 1")
+    );
+
+    let hashed_read = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            6,
+            "get_file_contents",
+            json!({ "file_path": "02_wiki/concurrent.md", "include_hash": true }),
+        )
+        .await,
+    );
+    assert_eq!(hashed_read["content_hash"], v1_hash);
+
+    // Stale expected_hash on put_content and patch_content fails with conflict.
+    let stale_put = call_tool(
+        &app,
+        &token,
+        7,
+        "put_content",
+        json!({
+            "file_path": "02_wiki/concurrent.md",
+            "content": "overwritten",
+            "expected_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }),
+    )
+    .await;
+    assert_eq!(stale_put["result"]["isError"], true);
+    assert!(
+        stale_put["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("conflict")
+    );
+
+    let missing_file_put = call_tool(
+        &app,
+        &token,
+        8,
+        "put_content",
+        json!({
+            "file_path": "02_wiki/does-not-exist.md",
+            "content": "new",
+            "expected_hash": v1_hash
+        }),
+    )
+    .await;
+    assert_eq!(missing_file_put["result"]["isError"], true);
+
+    // Stale expected_hash on patch_content also fails with conflict and leaves disk untouched.
+    let stale_patch = call_tool(
+        &app,
+        &token,
+        9,
+        "patch_content",
+        json!({
+            "file_path": "02_wiki/concurrent.md",
+            "target": "Section",
+            "content": "Should Not Be Written",
+            "mode": "append_to_section",
+            "expected_hash": "0000000000000000000000000000000000000000000000000000000000000000"
+        }),
+    )
+    .await;
+    assert_eq!(stale_patch["result"]["isError"], true);
+    assert!(
+        stale_patch["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("conflict")
+    );
+    let after_stale_patch = call_tool(
+        &app,
+        &token,
+        10,
+        "get_file_contents",
+        json!({ "file_path": "02_wiki/concurrent.md" }),
+    )
+    .await;
+    assert!(
+        !after_stale_patch["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Should Not Be Written")
+    );
+
+    // Matching expected_hash succeeds on patch_content and returns a fresh hash.
+    let patched = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            11,
+            "patch_content",
+            json!({
+                "file_path": "02_wiki/concurrent.md",
+                "target": "Section",
+                "content": "Version 2",
+                "mode": "append_to_section",
+                "expected_hash": v1_hash
+            }),
+        )
+        .await,
+    );
+    assert_eq!(patched["patched"], true);
+    assert_ne!(patched["content_hash"].as_str().unwrap(), v1_hash);
+
+    // Index and call read-only lint_vault tool.
+    call_tool(
+        &app,
+        &token,
+        12,
+        "rebuild_search_index",
+        json!({ "force": false, "background": false }),
+    )
+    .await;
+    let lint_report = parse_tool_result_json(&call_tool(&app, &token, 13, "lint_vault", json!({})).await);
+    assert!(
+        lint_report["expired_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item[0] == "02_wiki/concurrent.md")
+    );
+    assert!(
+        lint_report["superseded_active_notes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item == "02_wiki/concurrent.md")
+    );
+
+    Ok(())
+}
+
+#[laravel::test(app = isolated_vault_app)]
+async fn mcp_hybrid_search_filters_dedupe_and_metadata_contract(app: Application) -> laravel::Result<()> {
+    let (vault, _guard) = test_vault();
+    let user = User::factory().create().await?;
+    let token = create_token(&user, "mcp", json!(["mcp"])).await?;
+
+    vault.write_atomic(
+        "01_projects/api/guide.md",
+        "---\ntitle: API Guide\ntags:\n  - backend/rust\nstatus: active\n---\n# Part 1\nQuantumRouter handles HTTP.\n\n# Part 2\nQuantumRouter validates tokens.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "02_wiki/old-router.md",
+        "---\ntitle: Old Router\ntags:\n  - backend\nstatus: superseded\n---\n# Legacy\nQuantumRouter legacy design.\n",
+        true,
+    )?;
+    vault.write_atomic(
+        "04_archive/archived-router.md",
+        "---\ntitle: Archived Router\ntags:\n  - backend\nstatus: archived\n---\n# Archive\nQuantumRouter archive entry.\n",
+        true,
+    )?;
+
+    call_tool(
+        &app,
+        &token,
+        1,
+        "rebuild_search_index",
+        json!({ "force": false, "background": false }),
+    )
+    .await;
+
+    // Default call: excludes archive & superseded, dedupes multi-section note, returns modified_at/tags/status.
+    let default_hits = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            2,
+            "hybrid_search",
+            json!({ "query": "QuantumRouter", "alpha": 0.0, "limit": 10 }),
+        )
+        .await,
+    );
+    let default_arr = default_hits.as_array().expect("hits array");
+    assert_eq!(default_arr.len(), 1);
+    assert_eq!(default_arr[0]["path"], "01_projects/api/guide.md");
+    assert!(default_arr[0]["modified_at"].is_string());
+    assert_eq!(default_arr[0]["status"], "active");
+    assert!(
+        default_arr[0]["tags"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t == "backend/rust")
+    );
+
+    // Explicit filter overrides: include archive, include all statuses, disable dedupe.
+    let expanded_hits = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            3,
+            "hybrid_search",
+            json!({
+                "query": "QuantumRouter",
+                "alpha": 0.0,
+                "limit": 10,
+                "exclude_archive": false,
+                "exclude_statuses": [],
+                "dedupe_by_note": false,
+                "recency_boost": true
+            }),
+        )
+        .await,
+    );
+    let expanded_arr = expanded_hits.as_array().expect("expanded hits");
+    assert!(expanded_arr.len() >= 4);
+
+    // Folder + tag + modified_within_days filter narrows strictly to matching active note.
+    let scoped_hits = parse_tool_result_json(
+        &call_tool(
+            &app,
+            &token,
+            4,
+            "hybrid_search",
+            json!({
+                "query": "QuantumRouter",
+                "alpha": 0.0,
+                "folder": "01_projects/api",
+                "tag": "backend",
+                "modified_within_days": 7
+            }),
+        )
+        .await,
+    );
+    let scoped_arr = scoped_hits.as_array().expect("scoped hits");
+    assert_eq!(scoped_arr.len(), 1);
+    assert_eq!(scoped_arr[0]["path"], "01_projects/api/guide.md");
 
     Ok(())
 }

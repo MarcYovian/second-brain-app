@@ -59,6 +59,10 @@ pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Res
             };
 
             let parsed = parse_frontmatter(&raw)?;
+            if should_skip_synthesis(&parsed.frontmatter) {
+                skipped += 1;
+                continue;
+            }
             let title = extract_title(&parsed.frontmatter, &parsed.body, &note.path);
             let tags = extract_tags(&parsed.frontmatter, &parsed.body);
             let target_path = unique_wiki_path(vault, &title, &note.path)?;
@@ -120,6 +124,29 @@ pub async fn run(ctx: &VaultContext, trigger: AutomationTrigger) -> laravel::Res
 fn is_excluded_inbox_file(path: &str) -> bool {
     let filename = path.rsplit('/').next().unwrap_or(path);
     filename.eq_ignore_ascii_case("readme.md") || filename.starts_with('_')
+}
+
+fn should_skip_synthesis(map: &Mapping) -> bool {
+    if matches!(
+        map.get(Value::String("auto_synthesize".into())),
+        Some(Value::Bool(false))
+    ) {
+        return true;
+    }
+
+    if let Some(Value::String(status)) = map.get(Value::String("status".into()))
+        && status.trim().eq_ignore_ascii_case("ephemeral")
+    {
+        return true;
+    }
+
+    if let Some(Value::String(kind)) = map.get(Value::String("kind".into()))
+        && matches!(kind.trim().to_ascii_lowercase().as_str(), "handoff" | "lesson")
+    {
+        return true;
+    }
+
+    false
 }
 
 fn unique_wiki_path(vault: &Vault, title: &str, inbox_path: &str) -> laravel::Result<String> {

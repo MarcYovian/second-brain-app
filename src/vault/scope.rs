@@ -4,8 +4,8 @@ use laravel::search::Query as SearchQuery;
 use laravel::time::{Timestamp, civil::Date};
 
 use crate::models::{
-    AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, Note, NoteChunk, NoteLink, NoteTask, TaskPriority,
-    TaskStatus, record_run,
+    AutomationRun, AutomationTrigger, InboxItem, InboxItemStatus, McpAuditLog, Note, NoteChunk, NoteLink, NoteTask,
+    TaskPriority, TaskStatus, record_run,
 };
 
 use super::context::VaultContext;
@@ -38,6 +38,11 @@ pub fn inbox_items(ctx: &VaultContext) -> Builder<InboxItem> {
 /// Scoped `AutomationRun` query builder restricted to `ctx.id()`.
 pub fn automation_runs(ctx: &VaultContext) -> Builder<AutomationRun> {
     AutomationRun::query().filter(AutomationRun::vault_id.eq(Some(ctx.id())))
+}
+
+/// Scoped `McpAuditLog` query builder restricted to `ctx.id()`.
+pub fn audit_logs(ctx: &VaultContext) -> Builder<McpAuditLog> {
+    McpAuditLog::query().filter(McpAuditLog::vault_id.eq(ctx.id()))
 }
 
 /// Scoped full-text / semantic / hybrid search query over `NoteChunk` restricted to `ctx.id()`.

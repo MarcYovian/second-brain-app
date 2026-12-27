@@ -1,9 +1,11 @@
+use std::collections::HashSet;
 use std::str::FromStr;
 use std::time::Duration;
 
 use laravel::db::{self, Condition};
 use laravel::model::Relation;
 use laravel::search::Query as SearchQuery;
+use laravel::time::Timestamp;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 
@@ -13,6 +15,7 @@ use super::context::VaultContext;
 use super::scope;
 
 pub const DEFAULT_MIN_SIMILARITY: f64 = 0.20;
+const ARCHIVE_FOLDER: &str = "04_archive";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -47,6 +50,34 @@ pub struct SearchHit {
     pub breadcrumb: String,
     pub snippet: String,
     pub folder: String,
+    pub modified_at: Timestamp,
+    pub tags: Vec<String>,
+    pub status: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HybridSearchOptions {
+    pub folder: Option<String>,
+    pub exclude_archive: bool,
+    pub tag: Option<String>,
+    pub modified_within_days: Option<i64>,
+    pub exclude_statuses: Vec<String>,
+    pub dedupe_by_note: bool,
+    pub recency_boost: bool,
+}
+
+impl Default for HybridSearchOptions {
+    fn default() -> Self {
+        Self {
+            folder: None,
+            exclude_archive: true,
+            tag: None,
+            modified_within_days: None,
+            exclude_statuses: vec!["superseded".to_string(), "archived".to_string()],
+            dedupe_by_note: true,
+            recency_boost: false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -67,7 +98,7 @@ pub struct ComplexFilter {
     pub or: Vec<ComplexFilter>,
 }
 
-/// Run text, semantic, or weighted hybrid search over indexed `note_chunks` in `ctx`'s vault.
+/// Run text, semantic, or weighted hybrid search over indexed `note_chunks` in `ctx`'s vault using default options.
 pub async fn hybrid_search(
     ctx: &VaultContext,
     query: &str,
@@ -75,14 +106,48 @@ pub async fn hybrid_search(
     alpha: f64,
     min_similarity: Option<f64>,
 ) -> laravel::Result<Vec<SearchHit>> {
+    hybrid_search_with_options(
+        ctx,
+        query,
+        limit,
+        alpha,
+        min_similarity,
+        &HybridSearchOptions::default(),
+    )
+    .await
+}
+
+/// Run text, semantic, or weighted hybrid search with explicit filtering, deduplication, and recency options.
+pub async fn hybrid_search_with_options(
+    ctx: &VaultContext,
+    query: &str,
+    limit: usize,
+    alpha: f64,
+    min_similarity: Option<f64>,
+    options: &HybridSearchOptions,
+) -> laravel::Result<Vec<SearchHit>> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return Ok(Vec::new());
     }
 
     let alpha = alpha.clamp(0.0, 1.0);
-    let limit = limit.clamp(1, 100) as u64;
+    let target_limit = limit.clamp(1, 100);
     let sim = min_similarity.unwrap_or(DEFAULT_MIN_SIMILARITY);
+
+    let needs_candidate_widening = options.exclude_archive
+        || options.dedupe_by_note
+        || options.folder.is_some()
+        || options.tag.is_some()
+        || options.modified_within_days.is_some()
+        || !options.exclude_statuses.is_empty()
+        || options.recency_boost;
+
+    let fetch_limit = if needs_candidate_widening {
+        (target_limit.saturating_mul(6)).clamp(30, 300) as u64
+    } else {
+        target_limit as u64
+    };
 
     let search: SearchQuery<NoteChunk> = if alpha <= 0.0 {
         scope::search_chunks(ctx, trimmed)
@@ -95,8 +160,91 @@ pub async fn hybrid_search(
             .min_similarity(sim)
     };
 
-    let chunks = search.with(NoteChunk::note).limit(limit).get().await?;
-    Ok(chunks.into_iter().map(chunk_to_hit).collect())
+    let chunks = search.with(NoteChunk::note).limit(fetch_limit).get().await?;
+    let now_ts = laravel::now().timestamp();
+    let cutoff = options.modified_within_days.map(|days| {
+        let clamped_days = days.clamp(0, 36_500) as u64;
+        now_ts - Duration::from_secs(clamped_days * 86_400)
+    });
+    let folder_filter = options
+        .folder
+        .as_deref()
+        .map(|f| f.trim().trim_matches('/').to_string())
+        .filter(|f| !f.is_empty());
+    let tag_filter = options
+        .tag
+        .as_deref()
+        .map(|t| t.trim().trim_start_matches('#').trim().to_ascii_lowercase())
+        .filter(|t| !t.is_empty());
+    let excluded_statuses: HashSet<String> = options
+        .exclude_statuses
+        .iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut seen_notes: HashSet<i64> = HashSet::new();
+    let mut hits: Vec<SearchHit> = Vec::new();
+
+    for chunk in chunks {
+        let hit = chunk_to_hit(chunk);
+
+        if options.exclude_archive && matches_folder_prefix(&hit.folder, ARCHIVE_FOLDER) {
+            continue;
+        }
+        if let Some(ref prefix) = folder_filter
+            && !matches_folder_prefix(&hit.folder, prefix)
+        {
+            continue;
+        }
+        if let Some(ref target_tag) = tag_filter
+            && !hit_matches_tag(&hit.tags, target_tag)
+        {
+            continue;
+        }
+        if let Some(min_ts) = cutoff
+            && hit.modified_at < min_ts
+        {
+            continue;
+        }
+        if !excluded_statuses.is_empty()
+            && let Some(ref status) = hit.status
+            && excluded_statuses.contains(&status.trim().to_ascii_lowercase())
+        {
+            continue;
+        }
+        if options.dedupe_by_note && !seen_notes.insert(hit.note_id) {
+            continue;
+        }
+
+        hits.push(hit);
+        if !options.recency_boost && hits.len() >= target_limit {
+            break;
+        }
+    }
+
+    if options.recency_boost && hits.len() > 1 {
+        let now_secs = now_ts.as_second() as f64;
+        let mut scored: Vec<(usize, f64, SearchHit)> = hits
+            .into_iter()
+            .enumerate()
+            .map(|(rank, hit)| {
+                let base_score = 1.0 / (rank as f64 + 5.0);
+                let age_days = ((now_secs - hit.modified_at.as_second() as f64).max(0.0)) / 86_400.0;
+                // Smooth RRF-style rank + 30-day decay lets fresh near-top matches edge past stale ones.
+                let freshness = (-age_days / 30.0).exp();
+                let combined = base_score + 0.08 * freshness;
+                (rank, combined, hit)
+            })
+            .collect();
+
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        hits = scored.into_iter().take(target_limit).map(|(_, _, hit)| hit).collect();
+    } else {
+        hits.truncate(target_limit);
+    }
+
+    Ok(hits)
 }
 
 /// Run case-insensitive substring search over chunks and note metadata in `ctx`'s vault.
@@ -159,6 +307,9 @@ pub async fn complex_search(
 }
 
 fn chunk_to_hit(chunk: NoteChunk) -> SearchHit {
+    let tags = extract_note_tags(&chunk.note.tags);
+    let status = extract_note_status(&chunk.note.frontmatter);
+
     SearchHit {
         note_id: chunk.note_id,
         chunk_id: chunk.id,
@@ -168,7 +319,47 @@ fn chunk_to_hit(chunk: NoteChunk) -> SearchHit {
         breadcrumb: chunk.breadcrumb,
         snippet: build_snippet(&chunk.content, 240),
         folder: chunk.note.folder.clone(),
+        modified_at: chunk.note.modified_at,
+        tags,
+        status,
     }
+}
+
+pub(crate) fn extract_note_tags(tags_value: &serde_json::Value) -> Vec<String> {
+    tags_value
+        .as_array()
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) fn extract_note_status(frontmatter: &serde_json::Value) -> Option<String> {
+    frontmatter
+        .as_object()
+        .and_then(|obj| obj.get("status"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned)
+}
+
+fn matches_folder_prefix(folder: &str, prefix: &str) -> bool {
+    folder == prefix || folder.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn hit_matches_tag(tags: &[String], target_lower: &str) -> bool {
+    let nested_prefix = format!("{target_lower}/");
+    tags.iter().any(|tag| {
+        let lower = tag.trim().trim_start_matches('#').to_ascii_lowercase();
+        lower == target_lower || lower.starts_with(&nested_prefix)
+    })
 }
 
 fn build_snippet(content: &str, max_chars: usize) -> String {

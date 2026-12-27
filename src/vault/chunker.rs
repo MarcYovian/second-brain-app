@@ -3,6 +3,14 @@ use serde::Serialize;
 use super::markdown::{extract_sections, frontmatter_line_count};
 
 pub const DEFAULT_MAX_CHUNK_CHARS: usize = 1200;
+const MAX_BREADCRUMB_TAGS: usize = 5;
+
+#[derive(Debug, Clone, Copy)]
+pub struct ChunkContext<'a> {
+    pub title: &'a str,
+    pub folder: &'a str,
+    pub tags: &'a [String],
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct NoteChunkDraft {
@@ -14,6 +22,43 @@ pub struct NoteChunkDraft {
 
 /// Split a markdown note into non-overlapping heading-scoped chunks suitable for indexing.
 pub fn chunk_markdown(title: &str, raw: &str, max_chars: usize) -> Vec<NoteChunkDraft> {
+    chunk_markdown_inner(title, None, raw, max_chars)
+}
+
+/// Split a markdown note into chunks whose breadcrumbs include note title, folder, and tags.
+pub fn chunk_markdown_with_context(ctx: &ChunkContext<'_>, raw: &str, max_chars: usize) -> Vec<NoteChunkDraft> {
+    let prefix = format_context_prefix(ctx);
+    chunk_markdown_inner(ctx.title, Some(&prefix), raw, max_chars)
+}
+
+fn format_context_prefix(ctx: &ChunkContext<'_>) -> String {
+    let mut parts = Vec::new();
+    let folder = ctx.folder.trim();
+    if !folder.is_empty() {
+        parts.push(format!("[{folder}]"));
+    }
+
+    let title = ctx.title.trim();
+    if !title.is_empty() {
+        parts.push(title.to_string());
+    }
+
+    let tag_tokens: Vec<String> = ctx
+        .tags
+        .iter()
+        .map(|tag| tag.trim().trim_start_matches('#'))
+        .filter(|tag| !tag.is_empty())
+        .take(MAX_BREADCRUMB_TAGS)
+        .map(|tag| format!("#{tag}"))
+        .collect();
+    if !tag_tokens.is_empty() {
+        parts.push(format!("({})", tag_tokens.join(", ")));
+    }
+
+    parts.join(" ")
+}
+
+fn chunk_markdown_inner(title: &str, context_prefix: Option<&str>, raw: &str, max_chars: usize) -> Vec<NoteChunkDraft> {
     let clean = raw.strip_prefix('\u{feff}').unwrap_or(raw);
     let lines: Vec<&str> = clean.lines().collect();
     if lines.is_empty() {
@@ -29,16 +74,18 @@ pub fn chunk_markdown(title: &str, raw: &str, max_chars: usize) -> Vec<NoteChunk
     let sections = extract_sections(clean);
     let mut drafts = Vec::new();
 
+    let root_breadcrumb = context_prefix.filter(|prefix| !prefix.is_empty()).unwrap_or(title);
+
     if sections.is_empty() {
         let body = lines[body_start_idx..].join("\n");
-        push_chunks(&mut drafts, title, title, &body, limit);
+        push_chunks(&mut drafts, title, root_breadcrumb, &body, limit);
         return drafts;
     }
 
     let first_heading_idx = sections[0].start_line.saturating_sub(1).min(lines.len());
     if body_start_idx < first_heading_idx {
         let preamble = lines[body_start_idx..first_heading_idx].join("\n");
-        push_chunks(&mut drafts, title, title, &preamble, limit);
+        push_chunks(&mut drafts, title, root_breadcrumb, &preamble, limit);
     }
 
     for (idx, section) in sections.iter().enumerate() {
@@ -50,7 +97,12 @@ pub fn chunk_markdown(title: &str, raw: &str, max_chars: usize) -> Vec<NoteChunk
 
         if own_start_idx < own_end_idx {
             let body = lines[own_start_idx..own_end_idx].join("\n");
-            push_chunks(&mut drafts, &section.heading, &section.breadcrumb, &body, limit);
+            let breadcrumb = match context_prefix.filter(|prefix| !prefix.is_empty()) {
+                Some(prefix) if !section.breadcrumb.is_empty() => format!("{prefix} > {}", section.breadcrumb),
+                Some(prefix) => prefix.to_string(),
+                None => section.breadcrumb.clone(),
+            };
+            push_chunks(&mut drafts, &section.heading, &breadcrumb, &body, limit);
         }
     }
 

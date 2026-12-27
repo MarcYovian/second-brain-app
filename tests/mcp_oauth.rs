@@ -191,7 +191,7 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
     static_mcp.assert_ok();
     assert_eq!(
         static_mcp.json()["result"]["tools"].as_array().expect("tools").len(),
-        23
+        26
     );
 
     // Register a confidential OAuth client via Web UI handler (`/oauth-clients`).
@@ -338,7 +338,7 @@ async fn full_pkce_oauth_flow_with_gemini_redirect_refresh_and_revocation(app: A
     mcp_ok.assert_ok();
     assert_eq!(
         mcp_ok.json()["result"]["tools"].as_array().expect("tools array").len(),
-        23
+        26
     );
 
     // Refresh token rotation (`client_secret_post`): rotates both access & refresh tokens.

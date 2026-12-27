@@ -623,3 +623,93 @@ async fn vaults_web_crud_provisioning_and_archiving_enforce_ownership(app: Appli
 
     Ok(())
 }
+
+#[laravel::test(app = isolated_vault_app)]
+async fn integrations_page_exposes_vault_scoped_audit_summary_and_recall_isolation(
+    app: Application,
+) -> laravel::Result<()> {
+    use app::actions::context_recall::{RecallContextOptions, recall_context};
+    use app::models::McpAuditLog;
+    use app::vault::{VaultContext, build_initialize_instructions};
+
+    let (_vault, _guard) = test_vault();
+    let owner = User::factory().create().await?;
+    let personal_ctx = app::testing::vault_context().await?;
+
+    // Provision a second vault for the same user to verify strict isolation.
+    app.post("/vaults")
+        .acting_as(&owner)
+        .json(json!({
+            "name": "Work Vault",
+            "slug": "work",
+            "kind": "work",
+            "notify_telegram": false
+        }))
+        .await
+        .assert_redirect_to("/vaults");
+
+    let work_record = VaultRecord::find_by_slug("work").await?.expect("work vault");
+    let cfg = laravel::config().section::<VaultConfig>().clone();
+    let work_fs = work_record.open_fs(&cfg.vaults_root)?;
+    work_fs.write_atomic("AGENTS.md", "# Work Secret Rules\nWork-only directive.\n", true)?;
+    work_fs.write_atomic("ACTIVE_STATE.md", "Work-only active state.\n", true)?;
+    personal_ctx
+        .fs()
+        .write_atomic("AGENTS.md", "# Personal Rules\nPersonal-only directive.\n", true)?;
+
+    // Verify initialize.instructions and recall_context isolation.
+    let personal_instr = build_initialize_instructions(&personal_ctx);
+    assert!(personal_instr.contains("Personal-only directive"));
+    assert!(!personal_instr.contains("Work-only directive"));
+
+    let personal_brief = recall_context(&personal_ctx, &RecallContextOptions::default()).await?;
+    assert!(
+        personal_brief
+            .active_state
+            .as_deref()
+            .is_none_or(|s| !s.contains("Work-only active state"))
+    );
+    let _ = VaultContext::id(&personal_ctx);
+
+    // Record audit logs in both vaults and verify /v/personal/integrations only aggregates personal vault logs.
+    create!(McpAuditLog {
+        vault_id: personal_ctx.id(),
+        api_token_id: None,
+        tool: "recall_context",
+        path_hash: None,
+        ok: true,
+        error_code: None,
+    })
+    .await?;
+    create!(McpAuditLog {
+        vault_id: work_record.id,
+        api_token_id: None,
+        tool: "work_secret_tool",
+        path_hash: None,
+        ok: false,
+        error_code: Some("tool_error"),
+    })
+    .await?;
+
+    app.get("/v/personal/integrations")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Integrations/Index")
+        .equals("audit_summary.total_calls", 1)
+        .equals("audit_summary.error_count", 0)
+        .equals("audit_summary.top_tools.0.tool", "recall_context");
+
+    app.get("/v/work/integrations")
+        .acting_as(&owner)
+        .await
+        .assert_ok()
+        .assert_inertia()
+        .component("Integrations/Index")
+        .equals("audit_summary.total_calls", 1)
+        .equals("audit_summary.error_count", 1)
+        .equals("audit_summary.top_tools.0.tool", "work_secret_tool");
+
+    Ok(())
+}

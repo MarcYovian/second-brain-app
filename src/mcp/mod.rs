@@ -5,7 +5,7 @@ use laravel::model::create;
 use serde_json::{Value, json};
 
 use crate::models::{ApiToken, McpAuditLog};
-use crate::vault::VaultContext;
+use crate::vault::{VaultContext, build_initialize_instructions};
 use protocol::{JsonRpcResponse, ParsedRpcMessage, RpcError, negotiate_protocol_version, parse_rpc_message};
 use tools::{ToolContext, find_tool, list_schemas};
 
@@ -37,11 +37,7 @@ pub async fn dispatch(raw_body: &[u8], vault_ctx: VaultContext, api_token_id: Op
                     "name": format!("second-brain:{}", vault_ctx.slug()),
                     "version": env!("CARGO_PKG_VERSION")
                 },
-                "instructions": format!(
-                    "Vault: {} ({}). All paths are relative to this vault.",
-                    vault_ctx.name(),
-                    vault_ctx.kind()
-                )
+                "instructions": build_initialize_instructions(&vault_ctx)
             }),
         ),
         "ping" => JsonRpcResponse::ok(id, json!({})),
